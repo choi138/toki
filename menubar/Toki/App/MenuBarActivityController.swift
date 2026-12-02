@@ -4,7 +4,7 @@ import Foundation
 final class MenuBarActivityController {
     private enum Timing {
         static let activityCheck: TimeInterval = 10.0
-        static let panelTokenVelocitySample: TimeInterval = 2.0
+        static let panelTokenVelocitySample: TimeInterval = 5.0
     }
 
     private let statusItemController: MenuBarStatusItemController
