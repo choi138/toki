@@ -3,7 +3,7 @@ import TokiDurableStorage
 
 // Reparse older entries through the bounded reader and its recording diagnostics.
 private let claudeUsageCacheParserVersion = 4
-public let maximumClaudeUsageCacheBytes = 64 * 1024 * 1024
+public let maximumClaudeUsageCacheBytes = 256 * 1024 * 1024
 // `{"entries":{}}` around the persisted entries.
 private let claudeUsageCachePayloadEnvelopeBytes = 14
 
@@ -16,8 +16,7 @@ public actor ClaudeUsageCache {
     private var entries: [String: ClaudeUsageCacheEntry] = [:]
     private var entryByteCounts: [String: Int] = [:]
     private var totalPayloadBytes = 0
-    private var accessOrder: [String: UInt64] = [:]
-    private var accessCounter: UInt64 = 0
+    private var inFlight: [String: Task<[ClaudeCachedUsageRecord], Error>] = [:]
     private var batchDepth = 0
     private var hasPendingChanges = false
     private var hasPersistRequest = false
@@ -31,12 +30,12 @@ public actor ClaudeUsageCache {
     }
 
     func beginBatch() async {
-        await loadIfNeeded()
+        loadIfNeeded()
         batchDepth += 1
     }
 
     func endBatch(persisting: Bool = true) async {
-        await loadIfNeeded()
+        loadIfNeeded()
         batchDepth = max(0, batchDepth - 1)
         // A persisting batch may finish while a non-persisting one is still open; honor it when the last ends.
         hasPersistRequest = hasPersistRequest || persisting
@@ -45,8 +44,8 @@ public actor ClaudeUsageCache {
         persistIfNeeded()
     }
 
-    func records(for url: URL) async -> [ClaudeCachedUsageRecord]? {
-        await loadIfNeeded()
+    func records(for url: URL) -> [ClaudeCachedUsageRecord]? {
+        loadIfNeeded()
 
         guard let fileSignature = claudeFileSignature(for: url),
               let cached = entries[url.path],
@@ -57,12 +56,28 @@ public actor ClaudeUsageCache {
             return nil
         }
 
-        touch(url.path)
         return cached.records
     }
 
+    func records(
+        for url: URL,
+        parsing parse: @escaping @Sendable () throws -> [ClaudeCachedUsageRecord]) async throws
+        -> [ClaudeCachedUsageRecord] {
+        if let cached = records(for: url) { return cached }
+
+        let path = url.path
+        if let task = inFlight[path] { return try await task.value }
+
+        let task = Task.detached { try parse() }
+        inFlight[path] = task
+        defer { inFlight[path] = nil }
+        let parsed = try await task.value
+        store(records: parsed, for: url)
+        return parsed
+    }
+
     func retainFiles(_ urls: Set<URL>) async {
-        await loadIfNeeded()
+        loadIfNeeded()
         let retainedPaths = Set(urls.map(\.path))
         for path in entries.keys where !retainedPaths.contains(path) {
             removeEntry(path: path)
@@ -70,8 +85,8 @@ public actor ClaudeUsageCache {
         persistIfNeeded()
     }
 
-    func store(records: [ClaudeCachedUsageRecord], for url: URL) async {
-        await loadIfNeeded()
+    func store(records: [ClaudeCachedUsageRecord], for url: URL) {
+        loadIfNeeded()
 
         guard let fileSignature = claudeFileSignature(for: url) else { return }
 
@@ -80,20 +95,9 @@ public actor ClaudeUsageCache {
             fileSize: fileSignature.fileSize,
             modifiedAt: fileSignature.modifiedAt,
             records: records)
-        guard let byteCount = payloadByteCount(path: url.path, entry: entry),
-              claudeUsageCachePayloadEnvelopeBytes + byteCount <= maximumBytes else {
-            removeEntry(path: url.path)
-            persistIfNeeded()
-            return
+        if admit(entry, at: url.path) {
+            hasPendingChanges = true
         }
-
-        totalPayloadBytes -= entryByteCounts[url.path] ?? 0
-        entries[url.path] = entry
-        entryByteCounts[url.path] = byteCount
-        totalPayloadBytes += byteCount
-        touch(url.path)
-        enforceMemoryLimit()
-        hasPendingChanges = true
         persistIfNeeded()
     }
 
@@ -101,8 +105,6 @@ public actor ClaudeUsageCache {
         entries = [:]
         entryByteCounts = [:]
         totalPayloadBytes = 0
-        accessOrder = [:]
-        accessCounter = 0
         batchDepth = 0
         hasPendingChanges = false
         hasPersistRequest = false
@@ -120,7 +122,7 @@ public actor ClaudeUsageCache {
         try fileManager.removeItem(at: cacheURL)
     }
 
-    private func loadIfNeeded() async {
+    private func loadIfNeeded() {
         guard !isLoaded else { return }
         isLoaded = true
 
@@ -140,17 +142,9 @@ public actor ClaudeUsageCache {
         }
 
         for path in decoded.entries.keys.sorted() {
-            guard let entry = decoded.entries[path],
-                  let byteCount = payloadByteCount(path: path, entry: entry),
-                  claudeUsageCachePayloadEnvelopeBytes + byteCount <= maximumBytes else {
+            if let entry = decoded.entries[path], !admit(entry, at: path) {
                 hasPendingChanges = true
-                continue
             }
-            entries[path] = entry
-            entryByteCounts[path] = byteCount
-            totalPayloadBytes += byteCount
-            touch(path)
-            enforceMemoryLimit()
         }
         persistIfNeeded()
     }
@@ -175,7 +169,7 @@ public actor ClaudeUsageCache {
             if data.count <= maximumBytes { return data }
             // totalPayloadBytes is an upper bound on this size, so evicting here is
             // only a safety net; without it an oversized cache would never persist.
-            guard let path = leastRecentlyUsedPath else { return nil }
+            guard let path = entries.keys.max() else { return nil }
             removeEntry(path: path)
         }
     }
@@ -198,27 +192,24 @@ public actor ClaudeUsageCache {
         persistIfNeeded()
     }
 
-    private func enforceMemoryLimit() {
-        while claudeUsageCachePayloadEnvelopeBytes + totalPayloadBytes > maximumBytes {
-            guard let path = leastRecentlyUsedPath else { return }
-            removeEntry(path: path)
+    private func admit(_ entry: ClaudeUsageCacheEntry, at path: String) -> Bool {
+        let retainedPayloadBytes = totalPayloadBytes - (entryByteCounts[path] ?? 0)
+        guard let byteCount = payloadByteCount(path: path, entry: entry),
+              claudeUsageCachePayloadEnvelopeBytes + retainedPayloadBytes + byteCount <= maximumBytes else {
+            // Keep the admitted set stable when readers revisit paths in sorted order.
+            return false
         }
-    }
 
-    private var leastRecentlyUsedPath: String? {
-        accessOrder.min(by: { $0.value < $1.value })?.key
+        entries[path] = entry
+        entryByteCounts[path] = byteCount
+        totalPayloadBytes = retainedPayloadBytes + byteCount
+        return true
     }
 
     private func removeEntry(path: String) {
         guard entries.removeValue(forKey: path) != nil else { return }
         totalPayloadBytes -= entryByteCounts.removeValue(forKey: path) ?? 0
-        accessOrder[path] = nil
         hasPendingChanges = true
-    }
-
-    private func touch(_ path: String) {
-        accessCounter &+= 1
-        accessOrder[path] = accessCounter
     }
 }
 

@@ -2,7 +2,7 @@ import XCTest
 @testable import TokiUsageReaders
 
 final class ClaudeUsageCacheTests: XCTestCase {
-    func test_evictsUntilEncodedPayloadFitsAndPersists() async throws {
+    func test_rejectsOverflowWithoutEvictingAdmittedEntry() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("toki-claude-cache-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -24,12 +24,14 @@ final class ClaudeUsageCacheTests: XCTestCase {
 
         let firstRecords = await cache.records(for: first)
         let secondRecords = await cache.records(for: second)
-        let reloadedRecords = await ClaudeUsageCache(cacheURL: cacheURL, maximumBytes: maximumBytes)
-            .records(for: second)
+        let reloaded = ClaudeUsageCache(cacheURL: cacheURL, maximumBytes: maximumBytes)
+        let reloadedFirstRecords = await reloaded.records(for: first)
+        let reloadedSecondRecords = await reloaded.records(for: second)
 
-        XCTAssertNil(firstRecords)
-        XCTAssertNotNil(secondRecords)
-        XCTAssertNotNil(reloadedRecords)
+        XCTAssertNotNil(firstRecords)
+        XCTAssertNil(secondRecords)
+        XCTAssertNotNil(reloadedFirstRecords)
+        XCTAssertNil(reloadedSecondRecords)
         XCTAssertLessThanOrEqual(try Data(contentsOf: cacheURL).count, maximumBytes)
     }
 

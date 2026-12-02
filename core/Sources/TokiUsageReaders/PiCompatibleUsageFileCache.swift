@@ -2,7 +2,7 @@ import Foundation
 import TokiUsageCore
 
 final class PiCompatibleUsageFileCache: @unchecked Sendable {
-    static let shared = PiCompatibleUsageFileCache(maximumBytes: 64 * 1024 * 1024)
+    static let shared = PiCompatibleUsageFileCache()
 
     private struct Key: Hashable {
         let path: String
@@ -32,10 +32,8 @@ final class PiCompatibleUsageFileCache: @unchecked Sendable {
     private var entryByteCounts: [Key: Int] = [:]
     private var totalBytesRead = 0
     private var totalEntryBytes = 0
-    private var accessOrder: [Key: UInt64] = [:]
-    private var accessCounter: UInt64 = 0
 
-    init(maximumBytes: Int = 64 * 1024 * 1024) {
+    init(maximumBytes: Int = 256 * 1024 * 1024) {
         precondition(maximumBytes >= 0)
         self.maximumBytes = maximumBytes
     }
@@ -91,7 +89,6 @@ final class PiCompatibleUsageFileCache: @unchecked Sendable {
            entry.signature.fileSize == signature.fileSize,
            entry.signature.modifiedAt == signature.modifiedAt,
            entry.signature.fileIdentifier == signature.fileIdentifier {
-            touch(key)
             return try validatedRecords(entry.records, maximumCount: limits.maximumEventCount)
         }
 
@@ -183,7 +180,7 @@ final class PiCompatibleUsageFileCache: @unchecked Sendable {
             prefixFingerprint: fingerprint(url, byteCount: signature.fileSize) ?? 0)
     }
 
-    /// Stores a parsed entry within the estimated memory budget, evicting least recently used entries.
+    /// Admits entries within the estimated memory budget without evicting other files.
     private func store(_ entry: Entry, for key: Key) {
         let byteCount = MemoryLayout<Entry>.stride + 256
             + PiCompatibleCacheMemory.stringBytes(key.path)
@@ -191,32 +188,19 @@ final class PiCompatibleUsageFileCache: @unchecked Sendable {
             + PiCompatibleCacheMemory.stringBytes(key.replicaScope)
             + entry.parser.estimatedCacheMemoryBytes
             + entry.records.reduce(0) { $0 + $1.estimatedCacheMemoryBytes }
-        // An oversized result must not evict every useful smaller entry.
-        guard byteCount <= maximumBytes else {
+        let retainedBytes = totalEntryBytes - (entryByteCounts[key] ?? 0)
+        guard byteCount <= maximumBytes - retainedBytes else {
             removeEntry(for: key)
             return
         }
-        totalEntryBytes -= entryByteCounts[key] ?? 0
+        totalEntryBytes = retainedBytes + byteCount
         entries[key] = entry
         entryByteCounts[key] = byteCount
-        totalEntryBytes += byteCount
-        touch(key)
-        while totalEntryBytes > maximumBytes,
-              let leastRecentlyUsed = accessOrder.min(by: { $0.value < $1.value })?.key {
-            removeEntry(for: leastRecentlyUsed)
-        }
     }
 
-    private func touch(_ key: Key) {
-        accessCounter &+= 1
-        accessOrder[key] = accessCounter
-    }
-
-    /// Removes an entry and its memory charge and access-order metadata together.
     private func removeEntry(for key: Key) {
         entries[key] = nil
         totalEntryBytes -= entryByteCounts.removeValue(forKey: key) ?? 0
-        accessOrder[key] = nil
     }
 }
 
