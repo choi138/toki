@@ -17,6 +17,8 @@ public actor ClaudeUsageCache {
     private var entryByteCounts: [String: Int] = [:]
     private var totalPayloadBytes = 0
     private var fileRecords: [String: ClaudeUsageFileRecords] = [:]
+    /// Session, cwd, and model values repeat across thousands of records; share one copy each.
+    private var internedStrings = Set<String>()
     private var inFlight: [String: Task<[ClaudeCachedUsageRecord], Error>] = [:]
     private var batchDepth = 0
     private var hasPendingChanges = false
@@ -205,11 +207,34 @@ public actor ClaudeUsageCache {
             return false
         }
 
-        entries[path] = entry
-        fileRecords[path] = ClaudeUsageFileRecords(records: entry.records)
+        let records = entry.records.map { record in
+            ClaudeCachedUsageRecord(
+                lineIndex: record.lineIndex,
+                timestamp: record.timestamp,
+                requestId: record.requestId,
+                sessionID: interned(record.sessionID),
+                cwd: interned(record.cwd),
+                messageID: record.messageID,
+                model: interned(record.model),
+                input: record.input,
+                output: record.output,
+                cacheRead: record.cacheRead,
+                cacheWrite: record.cacheWrite,
+                cacheWriteOneHour: record.cacheWriteOneHour)
+        }
+        entries[path] = ClaudeUsageCacheEntry(
+            parserVersion: entry.parserVersion,
+            fileSize: entry.fileSize,
+            modifiedAt: entry.modifiedAt,
+            records: records)
+        fileRecords[path] = ClaudeUsageFileRecords(records: records)
         entryByteCounts[path] = byteCount
         totalPayloadBytes = retainedPayloadBytes + byteCount
         return true
+    }
+
+    private func interned(_ value: String?) -> String? {
+        value.map { internedStrings.insert($0).memberAfterInsert }
     }
 
     private func removeEntry(path: String) {

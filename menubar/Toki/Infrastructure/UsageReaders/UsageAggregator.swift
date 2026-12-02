@@ -46,8 +46,10 @@ struct TokenTotalAggregationResult: Equatable {
 }
 
 final class UsageAggregator {
+    /// Shared with ActivityMonitor's readers so each transcript cache is loaded once.
     static let defaultReaders: [any TokenReader] = LocalUsageReaderRegistry.readers(
-        codexRolloutUsageCache: .shared) + [
+        codexRolloutUsageCache: .shared,
+        claudeUsageCache: .shared) + [
         RemoteUsageReader(localAgentIdentityProvider: LocalAgentIdentityProvider()),
     ]
 
