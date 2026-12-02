@@ -49,7 +49,7 @@ public struct ClaudeCodeReader: TokenReader {
             do {
                 let discovered = try findUsageFiles(
                     in: canonical,
-                    withExtension: "jsonl",
+                    withExtensions: ["jsonl"],
                     maximumFileCount: limits.maximumFileCount + 1,
                     maximumEntryCount: limits.maximumEntryCount,
                     visitedEntryCount: &visitedEntryCount)
@@ -74,11 +74,18 @@ public struct ClaudeCodeReader: TokenReader {
         do {
             for file in files.sorted(by: { $0.path < $1.path }) {
                 try Task.checkCancellation()
-                let records = try await cachedUsageRecords(at: file)
-                nativeIDs.formUnion(records.map { $0.sessionID ?? usageSessionID(fromPath: file.path) })
+                let fileRecords = try await cachedUsageRecords(at: file)
+                if delegated != nil {
+                    nativeIDs.formUnion(fileRecords.sessionIDs)
+                    if fileRecords.hasRecordWithoutSessionID {
+                        nativeIDs.insert(usageSessionID(fromPath: file.path))
+                    }
+                }
                 try recordUsageEvents(
-                    records.count, total: &recordCount, maximum: limits.maximumUnreconciledEventCount)
-                sessions.append((streamID: file.path, records: records))
+                    fileRecords.records.count, total: &recordCount, maximum: limits.maximumUnreconciledEventCount)
+                // Files with no record in range contribute nothing to accumulation.
+                guard fileRecords.mayContainRecords(from: startDate, to: endDate) else { continue }
+                sessions.append((streamID: file.path, records: fileRecords.records))
             }
             try Task.checkCancellation()
         } catch {
@@ -129,14 +136,8 @@ extension ClaudeCodeReader {
             attributionHomeDirectory: attributionHomeDirectory)
     }
 
-    private func cachedUsageRecords(at url: URL) async throws -> [ClaudeCachedUsageRecord] {
-        if let cached = await usageCache.records(for: url) {
-            return cached
-        }
-
-        let parsed = try Self.parseUsageRecords(at: url)
-        await usageCache.store(records: parsed, for: url)
-        return parsed
+    private func cachedUsageRecords(at url: URL) async throws -> ClaudeUsageFileRecords {
+        try await usageCache.records(for: url) { try Self.parseUsageRecords(at: url) }
     }
 
     private static func accumulate(
@@ -274,44 +275,43 @@ extension ClaudeCodeReader {
         return result
     }
 
-    private static func parseUsageRecords(at url: URL) throws -> [ClaudeCachedUsageRecord] {
+    static func parseUsageRecords(at url: URL) throws -> [ClaudeCachedUsageRecord] {
         var records: [ClaudeCachedUsageRecord] = []
         let decoder = JSONDecoder()
         try forEachBoundedJSONLLine(at: url, limits: .default) { line, index in
-            guard let data = line.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  object["type"] is String else {
-                throw LocalUsageReaderDiagnosticError.decodeFailed(source: "Claude Code", stage: "session")
-            }
             // The cache's line indices must remain file-relative for id-less records.
-            if let record = parseUsageRecord(line: line, index: index, decoder: decoder) {
+            if let record = try parseUsageRecord(line: line, index: index, decoder: decoder) {
                 guard records.count < PiCompatibleReadLimits.default.maximumEventCount else {
                     throw PiCompatibleReaderError.tooManyEvents(records.count + 1)
                 }
                 records.append(record)
-            } else if object["type"] as? String == "assistant",
-                      let message = object["message"] as? [String: Any],
-                      let usage = message["usage"], !(usage is NSNull) {
-                throw LocalUsageReaderDiagnosticError.decodeFailed(source: "Claude Code", stage: "session usage")
             }
         }
         return records
     }
 
-    private static func parseUsageRecords(from lines: [String]) -> [ClaudeCachedUsageRecord] {
+    static func parseUsageRecords(from lines: [String]) -> [ClaudeCachedUsageRecord] {
         let decoder = JSONDecoder()
-        return lines.enumerated().compactMap { item -> ClaudeCachedUsageRecord? in
-            parseUsageRecord(line: item.element, index: item.offset, decoder: decoder)
+        return lines.enumerated().compactMap { item in
+            try? parseUsageRecord(line: item.element, index: item.offset, decoder: decoder)
         }
     }
 
-    private static func parseUsageRecord(line: String, index: Int, decoder: JSONDecoder) -> ClaudeCachedUsageRecord? {
-        guard let data = line.data(using: .utf8),
-              let msg = try? decoder.decode(RawMessage.self, from: data),
-              msg.type == "assistant",
-              let tsStr = msg.timestamp,
-              let date = DateParser.parse(tsStr),
-              let usage = msg.message?.usage else { return nil }
+    private static func parseUsageRecord(
+        line: String,
+        index: Int,
+        decoder: JSONDecoder) throws -> ClaudeCachedUsageRecord? {
+        let raw: ClaudeRawMessage
+        do {
+            raw = try decoder.decode(ClaudeRawMessage.self, from: Data(line.utf8))
+        } catch {
+            throw LocalUsageReaderDiagnosticError.decodeFailed(source: "Claude Code", stage: "session")
+        }
+        guard case let .assistantWithUsage(assistant) = raw else { return nil }
+        guard let msg = assistant, let timestamp = msg.timestamp, let date = DateParser.parse(timestamp) else {
+            throw LocalUsageReaderDiagnosticError.decodeFailed(source: "Claude Code", stage: "session usage")
+        }
+        let usage = msg.message.usage
 
         let cacheWrite = cacheWriteTokens(for: usage)
 
@@ -321,8 +321,8 @@ extension ClaudeCodeReader {
             requestId: msg.requestId,
             sessionID: msg.sessionID,
             cwd: msg.cwd,
-            messageID: msg.message?.id,
-            model: msg.message?.model,
+            messageID: msg.message.id,
+            model: msg.message.model,
             input: usage.inputTokens ?? 0,
             output: usage.outputTokens ?? 0,
             cacheRead: usage.cacheReadInputTokens ?? 0,
@@ -330,7 +330,7 @@ extension ClaudeCodeReader {
             cacheWriteOneHour: cacheWrite.oneHour)
     }
 
-    private static func cacheWriteTokens(for usage: RawMessage.Message.Usage) -> (total: Int, oneHour: Int) {
+    private static func cacheWriteTokens(for usage: ClaudeRawMessage.Message.Usage) -> (total: Int, oneHour: Int) {
         let oneHour = max(usage.cacheCreation?.ephemeral1HourInputTokens ?? 0, 0)
         if let aggregate = usage.cacheCreationInputTokens, aggregate >= 0 {
             return (aggregate, min(aggregate, oneHour))
@@ -522,73 +522,6 @@ private func projectNameFromClaudeEncodedFolder(
     }
 
     return parentName.trimmingLeadingHyphens.trimmedNonEmpty
-}
-
-private struct RawMessage: Decodable {
-    let type: String?
-    let timestamp: String?
-    let requestId: String?
-    let sessionId: String?
-    let sessionIdSnake: String?
-    let cwd: String?
-    let message: Message?
-
-    var sessionID: String? {
-        sessionId ?? sessionIdSnake
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case type
-        case timestamp
-        case requestId
-        case sessionId
-        case sessionIdSnake = "session_id"
-        case cwd
-        case message
-    }
-
-    struct Message: Decodable {
-        let id: String?
-        let model: String?
-        let usage: Usage?
-
-        struct Usage: Decodable {
-            let inputTokens: Int?
-            let outputTokens: Int?
-            let cacheReadInputTokens: Int?
-            let cacheCreationInputTokens: Int?
-            let cacheCreation: CacheCreation?
-
-            enum CodingKeys: String, CodingKey {
-                case inputTokens = "input_tokens"
-                case outputTokens = "output_tokens"
-                case cacheReadInputTokens = "cache_read_input_tokens"
-                case cacheCreationInputTokens = "cache_creation_input_tokens"
-                case cacheCreation = "cache_creation"
-            }
-
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                inputTokens = try container.decodeIfPresent(Int.self, forKey: .inputTokens)
-                outputTokens = try container.decodeIfPresent(Int.self, forKey: .outputTokens)
-                cacheReadInputTokens = try container.decodeIfPresent(Int.self, forKey: .cacheReadInputTokens)
-                cacheCreationInputTokens = try container.decodeIfPresent(
-                    Int.self,
-                    forKey: .cacheCreationInputTokens)
-                cacheCreation = try? container.decode(CacheCreation.self, forKey: .cacheCreation)
-            }
-
-            struct CacheCreation: Decodable {
-                let ephemeral5MinuteInputTokens: Int?
-                let ephemeral1HourInputTokens: Int?
-
-                enum CodingKeys: String, CodingKey {
-                    case ephemeral5MinuteInputTokens = "ephemeral_5m_input_tokens"
-                    case ephemeral1HourInputTokens = "ephemeral_1h_input_tokens"
-                }
-            }
-        }
-    }
 }
 
 private extension String {

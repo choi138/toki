@@ -2,7 +2,7 @@ import Foundation
 import TokiDurableStorage
 import TokiUsageCore
 
-public let maximumCodexRolloutUsageCacheBytes = 64 * 1024 * 1024
+public let maximumCodexRolloutUsageCacheBytes = 256 * 1024 * 1024
 
 public actor CodexRolloutUsageCache {
     public static let shared = CodexRolloutUsageCache()
@@ -10,16 +10,14 @@ public actor CodexRolloutUsageCache {
     let cacheURL: URL
     private let updatesURL: URL
     private let maximumBytes: Int
-    private let maximumEntryBytes: Int
     private let maximumUpdatesBytes: Int
     private var isLoaded = false
     private var entries: [String: CodexRolloutUsageCacheEntry] = [:]
     private var entryByteCounts: [String: Int] = [:]
     private var totalEntryBytes = 0
-    private var accessOrder: [String: UInt64] = [:]
-    private var accessCounter: UInt64 = 0
     private var activeBatches: [UUID: Set<String>] = [:]
     private var persistenceBatches: Set<UUID> = []
+    private var hasValidBaseline = false
     private var hasPendingChanges = false
     private var dirtyPaths: Set<String> = []
     private var persistedChanges: [String: CodexRolloutUsageCacheChange] = [:]
@@ -31,7 +29,6 @@ public actor CodexRolloutUsageCache {
         self.cacheURL = cacheURL
         updatesURL = cacheURL.appendingPathExtension("updates")
         self.maximumBytes = maximumBytes
-        maximumEntryBytes = max(0, maximumBytes - min(1024, maximumBytes))
         maximumUpdatesBytes = min(maximumBytes, 8 * 1024 * 1024)
     }
 
@@ -119,21 +116,13 @@ public actor CodexRolloutUsageCache {
             dailyActivityTimestamps: dailyActivityTimestamps,
             dailyTokenUsageEvents: dailyTokenUsageEvents,
             processingState: processingState)
-        guard let entryByteCount = encodedByteCount(path: url.path, entry: entry),
-              entryByteCount <= maximumEntryBytes else {
-            removeEntry(path: url.path)
-            persistIfNeeded()
-            return
+        let path = url.path
+        if admit(entry, for: path) {
+            hasPendingChanges = true
+            dirtyPaths.insert(path)
+        } else {
+            removeEntry(path: path)
         }
-
-        totalEntryBytes -= entryByteCounts[url.path] ?? 0
-        entries[url.path] = entry
-        entryByteCounts[url.path] = entryByteCount
-        totalEntryBytes += entryByteCount
-        touch(url.path)
-        enforceMemoryLimit()
-        hasPendingChanges = true
-        dirtyPaths.insert(url.path)
         persistIfNeeded()
     }
 }
@@ -144,21 +133,22 @@ private extension CodexRolloutUsageCache {
         isLoaded = true
 
         var loadedEntries: [String: CodexRolloutUsageCacheEntry] = [:]
-        if FileManager.default.fileExists(atPath: cacheURL.path)
-            || (try? FileManager.default.destinationOfSymbolicLink(atPath: cacheURL.path)) != nil {
-            guard let values = try? cacheURL.resourceValues(
-                forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]),
-                values.isRegularFile == true,
-                values.isSymbolicLink != true,
-                let fileSize = values.fileSize,
-                fileSize <= maximumBytes,
-                let data = try? Data(contentsOf: cacheURL),
-                data.count <= maximumBytes,
-                let decoded = try? JSONDecoder().decode(CodexRolloutUsageCacheFile.self, from: data) else {
+        let cachePath = cacheURL.path
+        if FileManager.default.fileExists(atPath: cachePath)
+            || (try? FileManager.default.destinationOfSymbolicLink(atPath: cachePath)) != nil {
+            // Read fresh metadata in case another cache instance replaced the snapshot.
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: cachePath),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  let fileSize = attributes[.size] as? NSNumber,
+                  fileSize.uint64Value <= UInt64(maximumBytes),
+                  let data = try? Data(contentsOf: cacheURL),
+                  data.count <= maximumBytes,
+                  let decoded = try? JSONDecoder().decode(CodexRolloutUsageCacheFile.self, from: data) else {
                 hasPendingChanges = true
                 persistIfNeeded()
                 return
             }
+            hasValidBaseline = true
             loadedEntries = decoded.entries
         }
 
@@ -179,18 +169,11 @@ private extension CodexRolloutUsageCache {
         }
 
         for path in loadedEntries.keys.sorted() {
-            guard let entry = loadedEntries[path],
-                  let byteCount = encodedByteCount(path: path, entry: entry),
-                  byteCount <= maximumEntryBytes else {
+            guard let entry = loadedEntries[path], admit(entry, for: path) else {
                 hasPendingChanges = true
                 dirtyPaths.insert(path)
                 continue
             }
-            entries[path] = entry
-            entryByteCounts[path] = byteCount
-            totalEntryBytes += byteCount
-            touch(path)
-            enforceMemoryLimit()
         }
     }
 
@@ -210,7 +193,6 @@ private extension CodexRolloutUsageCache {
             return nil
         }
 
-        touch(url.path)
         return cached
     }
 
@@ -219,61 +201,60 @@ private extension CodexRolloutUsageCache {
         guard hasPendingChanges, persistenceBatches.isEmpty,
               allowActiveBatches || activeBatches.isEmpty else { return }
 
-        guard !entries.isEmpty else {
-            do {
+        do {
+            if entries.isEmpty {
+                hasValidBaseline = false
                 try DurableFileIO.removeIfPresent(cacheURL)
                 try DurableFileIO.removeIfPresent(updatesURL)
-                hasPendingChanges = false
-                dirtyPaths.removeAll()
                 persistedChanges.removeAll()
-            } catch {}
-            return
+            } else {
+                try persistEntries()
+            }
+            hasPendingChanges = false
+            dirtyPaths.removeAll()
+        } catch {
+            // Pending changes stay dirty and are retried on the next persist.
         }
+    }
 
+    private func persistEntries() throws {
         for path in dirtyPaths {
             persistedChanges[path] = CodexRolloutUsageCacheChange(entry: entries[path])
         }
 
-        let cacheExists = FileManager.default.fileExists(atPath: cacheURL.path)
-        if cacheExists,
+        if hasValidBaseline,
+           FileManager.default.fileExists(atPath: cacheURL.path),
            let updatesData = encodedUpdates(),
            updatesData.count <= maximumUpdatesBytes {
-            do {
-                try DurableFileIO.writePrivate(updatesData, to: updatesURL)
-                hasPendingChanges = false
-                dirtyPaths.removeAll()
-            } catch {}
+            try DurableFileIO.writePrivate(updatesData, to: updatesURL)
             return
         }
 
-        guard let data = encodedCacheFile(), data.count <= maximumBytes else { return }
-        do {
-            try writeCodexRolloutUsageCache(data, to: cacheURL)
-            try DurableFileIO.removeIfPresent(updatesURL)
-            hasPendingChanges = false
-            dirtyPaths.removeAll()
-            persistedChanges.removeAll()
-        } catch {}
+        hasValidBaseline = false
+        try writeCodexRolloutUsageCache(encodedCacheFile(), to: cacheURL, maximumBytes: maximumBytes)
+        try DurableFileIO.removeIfPresent(updatesURL)
+        hasValidBaseline = true
+        persistedChanges.removeAll()
     }
 
-    private func enforceMemoryLimit() {
-        while totalEntryBytes > maximumEntryBytes,
-              let path = accessOrder.min(by: { $0.value < $1.value })?.key {
-            removeEntry(path: path)
-        }
+    /// Uses the same budget for admission and persistence. Singleton encodings
+    /// each include the JSON wrapper, so their sum bounds the combined snapshot.
+    private func admit(_ entry: CodexRolloutUsageCacheEntry, for path: String) -> Bool {
+        let retainedBytes = totalEntryBytes - (entryByteCounts[path] ?? 0)
+        guard let byteCount = encodedByteCount(path: path, entry: entry),
+              byteCount <= maximumBytes - retainedBytes else { return false }
+
+        entries[path] = entry
+        entryByteCounts[path] = byteCount
+        totalEntryBytes = retainedBytes + byteCount
+        return true
     }
 
     private func removeEntry(path: String) {
         guard entries.removeValue(forKey: path) != nil else { return }
         totalEntryBytes -= entryByteCounts.removeValue(forKey: path) ?? 0
-        accessOrder.removeValue(forKey: path)
         hasPendingChanges = true
         dirtyPaths.insert(path)
-    }
-
-    private func touch(_ path: String) {
-        accessCounter &+= 1
-        accessOrder[path] = accessCounter
     }
 
     private func encodedByteCount(path: String, entry: CodexRolloutUsageCacheEntry) -> Int? {
@@ -286,13 +267,13 @@ private extension CodexRolloutUsageCache {
         #endif
     }
 
-    private func encodedCacheFile() -> Data? {
+    private func encodedCacheFile() throws -> Data {
         #if canImport(ObjectiveC)
-            return autoreleasepool {
-                try? JSONEncoder().encode(CodexRolloutUsageCacheFile(entries: entries))
+            return try autoreleasepool {
+                try JSONEncoder().encode(CodexRolloutUsageCacheFile(entries: entries))
             }
         #else
-            return try? JSONEncoder().encode(CodexRolloutUsageCacheFile(entries: entries))
+            return try JSONEncoder().encode(CodexRolloutUsageCacheFile(entries: entries))
         #endif
     }
 
@@ -332,7 +313,6 @@ extension CodexRolloutUsageCache {
            cached.processingState?.processedByteCount == cached.fileSize,
            cached.processingState?.fileIdentifier == signature.fileIdentifier,
            cached.timeZoneIdentifier == codexCacheTimeZoneIdentifier() {
-            touch(url.path)
             return cached.summary
         }
 
@@ -390,10 +370,9 @@ public extension CodexRolloutUsageCache {
         entries = [:]
         entryByteCounts = [:]
         totalEntryBytes = 0
-        accessOrder = [:]
-        accessCounter = 0
         activeBatches = [:]
         persistenceBatches = []
+        hasValidBaseline = false
         hasPendingChanges = false
         dirtyPaths = []
         persistedChanges = [:]
@@ -504,8 +483,11 @@ public func codexRolloutUsageCacheURL(
     paths.cacheDirectory(for: scope).appendingPathComponent("codex-rollout-cache.json")
 }
 
-func writeCodexRolloutUsageCache(_ data: Data, to url: URL) throws {
-    guard data.count <= maximumCodexRolloutUsageCacheBytes else {
+func writeCodexRolloutUsageCache(
+    _ data: Data,
+    to url: URL,
+    maximumBytes: Int = maximumCodexRolloutUsageCacheBytes) throws {
+    guard data.count <= maximumBytes else {
         throw CodexRolloutUsageCacheError.tooLarge
     }
     let directory = url.deletingLastPathComponent()

@@ -92,7 +92,7 @@ struct PiCompatibleReader {
             try Task.checkCancellation()
             for file in try findUsageFiles(
                 in: root,
-                withExtension: "jsonl",
+                withExtensions: ["jsonl"],
                 maximumFileCount: discoveryLimit,
                 maximumEntryCount: readLimits.maximumEntryCount,
                 visitedEntryCount: &visitedEntryCount) {

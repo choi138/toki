@@ -255,11 +255,13 @@ extension LocalUsageReaderRegistry {
     public static func readers(
         home: URL = homeDir(),
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        codexRolloutUsageCache: CodexRolloutUsageCache? = nil) -> [any TokenReader] {
+        codexRolloutUsageCache: CodexRolloutUsageCache? = nil,
+        claudeUsageCache: ClaudeUsageCache? = nil) -> [any TokenReader] {
         descriptors(
             home: home,
             environment: environment,
-            codexRolloutUsageCache: codexRolloutUsageCache).map(\.reader)
+            codexRolloutUsageCache: codexRolloutUsageCache,
+            claudeUsageCache: claudeUsageCache).map(\.reader)
     }
 
     package static func agentDescriptors(

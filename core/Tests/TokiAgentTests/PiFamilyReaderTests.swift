@@ -162,33 +162,38 @@ extension PiFamilyReaderTests {
         XCTAssertEqual(cache.cachedFileCount, 1)
     }
 
-    /// Verifies that parsed-entry memory charges enforce the cache eviction budget.
-    func test_piCacheEvictsLeastRecentlyUsedEntriesOverByteLimit() throws {
+    func test_piCacheReparsesOnlyOverflowOnSecondSequentialPass() throws {
         let root = FileManager.default.temporaryDirectory
+            .resolvingSymlinksInPath()
             .appendingPathComponent("toki-pi-cache-byte-limit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let firstData = Data((#"{"type":"session","id":"first","cwd":"/tmp/project"}"# + "\n").utf8)
-        let secondData = Data((#"{"type":"session","id":"second","cwd":"/tmp/project"}"# + "\n").utf8)
-        try firstData.write(to: root.appendingPathComponent("first.jsonl"))
-        try secondData.write(to: root.appendingPathComponent("second.jsonl"))
+        let files = (0..<3).map { root.appendingPathComponent("session-\($0).jsonl") }
+        for (index, file) in files.enumerated() {
+            try writePiFamilySession(
+                to: file,
+                sessionID: "session-\(index)",
+                messageID: "message-\(index)",
+                input: 1,
+                output: 2)
+        }
         let probe = PiCompatibleUsageFileCache()
-        _ = try probe.records(for: root.appendingPathComponent("first.jsonl"), source: .pi, agentKind: .main)
-        let firstBytes = probe.estimatedMemoryBytes
-        _ = try probe.records(for: root.appendingPathComponent("second.jsonl"), source: .pi, agentKind: .main)
-        let secondBytes = probe.estimatedMemoryBytes - firstBytes
-        let cache = PiCompatibleUsageFileCache(maximumBytes: max(firstBytes, secondBytes))
+        for file in files.dropLast() {
+            _ = try probe.records(for: file, source: .pi, agentKind: .main)
+        }
+        let cache = PiCompatibleUsageFileCache(maximumBytes: probe.estimatedMemoryBytes)
         let reader = PiCompatibleReader(
             source: .pi,
             sessionRoots: [root],
             usageFileCache: cache)
 
-        _ = try reader.readUsage(
-            from: piFamilyDate("2026-08-20T00:00:00Z"),
-            to: piFamilyDate("2026-08-21T00:00:00Z"))
+        let start = piFamilyDate("2026-08-20T00:00:00Z")
+        let end = piFamilyDate("2026-08-21T00:00:00Z")
+        XCTAssertEqual(try reader.readUsage(from: start, to: end).totalTokens, 9)
+        let firstPassBytes = cache.bytesRead
 
-        XCTAssertEqual(cache.cachedFileCount, 1)
-        XCTAssertLessThanOrEqual(cache.estimatedMemoryBytes, max(firstBytes, secondBytes))
+        XCTAssertEqual(try reader.readUsage(from: start, to: end).totalTokens, 9)
+        let overflow = try XCTUnwrap(files.last)
+        XCTAssertEqual(cache.bytesRead - firstPassBytes, try Data(contentsOf: overflow).count)
     }
 
     /// Verifies reuse of large transcripts with small parsed results and append-only reads.

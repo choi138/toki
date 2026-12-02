@@ -100,7 +100,7 @@ public struct GJCReader: TokenReader {
         return try selectedSessionRoots().map { root in
             let files = try findUsageFiles(
                 in: root,
-                withExtension: "jsonl",
+                withExtensions: ["jsonl"],
                 maximumFileCount: limits.maximumFileCount + 1,
                 maximumEntryCount: limits.maximumEntryCount,
                 visitedEntryCount: &visitedEntryCount)

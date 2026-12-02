@@ -197,7 +197,7 @@ func recordUsageEvents(_ count: Int, total: inout Int, maximum: Int) throws {
 
 func findUsageFiles(
     in directory: URL,
-    withExtension ext: String,
+    withExtensions extensions: Set<String>,
     maximumFileCount: Int? = nil,
     maximumEntryCount: Int? = nil,
     visitedEntryCount: inout Int) throws -> [URL] {
@@ -264,7 +264,7 @@ func findUsageFiles(
             continue
         }
         guard values.isRegularFile == true,
-              url.pathExtension == ext else {
+              extensions.contains(url.pathExtension) else {
             continue
         }
         files.append(url)
