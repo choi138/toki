@@ -106,6 +106,45 @@ final class MenuBarStatusItemAnimationTests: XCTestCase {
         XCTAssertEqual(controller.statusItem?.length, NSStatusItem.squareLength)
     }
 
+    @MainActor
+    func test_rabbitStaysPausedUntilEveryHiddenReasonClears() async throws {
+        let controller = MenuBarStatusItemController()
+        let actionTarget = MenuBarStatusItemAnimationActionTarget()
+        controller.setup(
+            target: actionTarget,
+            action: #selector(MenuBarStatusItemAnimationActionTarget.performAction(_:)))
+        defer {
+            controller.stop()
+            if let statusItem = controller.statusItem {
+                NSStatusBar.system.removeStatusItem(statusItem)
+            }
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        controller.applyActivityState(isActive: true, tokenVelocity: 0)
+        XCTAssertTrue(controller.isAnimating)
+
+        workspace.post(name: NSWorkspace.screensDidSleepNotification, object: NSWorkspace.shared)
+        workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: NSWorkspace.shared)
+        try await waitUntil { !controller.isAnimating }
+
+        // Waking the screens alone must not resume while the session is still inactive.
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: NSWorkspace.shared)
+        controller.applyActivityState(isActive: true, tokenVelocity: 50)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(controller.isAnimating)
+
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: NSWorkspace.shared)
+        try await waitUntil { controller.isAnimating }
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 where !condition() {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(condition())
+    }
+
     func test_stoppedAnimationRejectsQueuedFrame() {
         var lifecycle = RabbitRunAnimationLifecycle()
         let queuedGeneration = lifecycle.start()

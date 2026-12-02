@@ -58,12 +58,16 @@ final class MenuBarStatusItemController {
     private var animationTimer: Timer?
     private var animationLifecycle = RabbitRunAnimationLifecycle()
     private var animationFrameInterval = RabbitRunAnimationSpeed.defaultFrameInterval
+    /// Interval the activity state asks for; nil while idle.
+    private var requestedFrameInterval: TimeInterval?
+    private var hiddenReasons: Set<MenuBarHiddenReason> = []
+    private var visibilityObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 
     var button: NSStatusBarButton? {
         statusItem?.button
     }
 
-    private var isAnimating: Bool {
+    var isAnimating: Bool {
         animationTimer != nil
     }
 
@@ -80,6 +84,7 @@ final class MenuBarStatusItemController {
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         item.button?.toolTip = "Toki"
         loadRunFrames()
+        observeMenuBarVisibility()
     }
 
     /// Renders an optional compact summary (e.g. today's cost) next to the
@@ -111,24 +116,88 @@ final class MenuBarStatusItemController {
     }
 
     func applyActivityState(isActive: Bool, tokenVelocity: Double) {
-        let frameInterval = RabbitRunAnimationSpeed.frameInterval(tokensPerSecond: tokenVelocity)
-        let shouldStart = isActive && !isAnimating
-        let shouldStop = !isActive && isAnimating
-
-        if shouldStart {
-            startAnimation(frameInterval: frameInterval)
-        } else if isActive {
-            updateAnimationSpeed(frameInterval: frameInterval)
-        }
-        if shouldStop { stopAnimation() }
+        requestedFrameInterval = isActive
+            ? RabbitRunAnimationSpeed.frameInterval(tokensPerSecond: tokenVelocity)
+            : nil
+        syncAnimation()
     }
 
     func stop() {
+        requestedFrameInterval = nil
         stopAnimation()
+        for observer in visibilityObservers {
+            observer.center.removeObserver(observer.token)
+        }
+        visibilityObservers = []
+    }
+}
+
+/// Why nobody can see the menu bar; the rabbit only runs while this set is empty.
+private enum MenuBarHiddenReason: CaseIterable {
+    case screensAsleep
+    case screenLocked
+    case sessionInactive
+
+    var notificationCenter: NotificationCenter {
+        switch self {
+        case .screenLocked: DistributedNotificationCenter.default()
+        case .screensAsleep, .sessionInactive: NSWorkspace.shared.notificationCenter
+        }
+    }
+
+    var hiddenNotification: Notification.Name {
+        switch self {
+        case .screensAsleep: NSWorkspace.screensDidSleepNotification
+        case .screenLocked: Notification.Name("com.apple.screenIsLocked")
+        case .sessionInactive: NSWorkspace.sessionDidResignActiveNotification
+        }
+    }
+
+    var visibleNotification: Notification.Name {
+        switch self {
+        case .screensAsleep: NSWorkspace.screensDidWakeNotification
+        case .screenLocked: Notification.Name("com.apple.screenIsUnlocked")
+        case .sessionInactive: NSWorkspace.sessionDidBecomeActiveNotification
+        }
     }
 }
 
 private extension MenuBarStatusItemController {
+    func syncAnimation() {
+        guard let frameInterval = requestedFrameInterval, hiddenReasons.isEmpty else {
+            if isAnimating { stopAnimation() }
+            return
+        }
+        if isAnimating {
+            updateAnimationSpeed(frameInterval: frameInterval)
+        } else {
+            startAnimation(frameInterval: frameInterval)
+        }
+    }
+
+    func observeMenuBarVisibility() {
+        visibilityObservers = MenuBarHiddenReason.allCases.flatMap { reason in
+            [(reason.hiddenNotification, true), (reason.visibleNotification, false)].map { name, isHidden in
+                let center = reason.notificationCenter
+                let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.setMenuBar(hidden: isHidden, reason: reason)
+                    }
+                }
+                return (center, token)
+            }
+        }
+    }
+
+    func setMenuBar(hidden: Bool, reason: MenuBarHiddenReason) {
+        if hidden {
+            hiddenReasons.insert(reason)
+        } else {
+            hiddenReasons.remove(reason)
+        }
+        syncAnimation()
+    }
+
     func loadRunFrames() {
         runFrames = (0...).lazy
             .map { String(format: "rabbit_run_%02d", $0) }
