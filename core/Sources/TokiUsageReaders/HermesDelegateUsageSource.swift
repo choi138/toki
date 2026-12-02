@@ -76,14 +76,11 @@ private func hermesDelegateLogFiles(
         throw HermesDelegateReadError()
     }
     var visited = 0
-    var files: [URL] = []
-    // Reject truncation before filtering names; both extensions share the same bounds.
-    for ext in ["jsonl", "out"] {
-        files += try findUsageFiles(
-            in: root, withExtension: ext, maximumFileCount: maximumFileCount + 1,
-            maximumEntryCount: maximumEntryCount, visitedEntryCount: &visited)
-        guard files.count <= maximumFileCount else { throw HermesDelegateReadError() }
-    }
+    // Reject truncation before filtering names.
+    let files = try findUsageFiles(
+        in: root, withExtensions: ["jsonl", "out"], maximumFileCount: maximumFileCount + 1,
+        maximumEntryCount: maximumEntryCount, visitedEntryCount: &visited)
+    guard files.count <= maximumFileCount else { throw HermesDelegateReadError() }
     let names: Set = ["events.jsonl", "claude.out", "review.out", "qa.out"]
     return files.filter { names.contains($0.lastPathComponent) }
 }

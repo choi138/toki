@@ -20,8 +20,8 @@ final class ClaudeUsageCacheAdmissionTests: XCTestCase {
 
         for _ in 0..<2 {
             for file in files {
-                let records = try await cache.records(for: file) { attempts.parse(file) }
-                XCTAssertEqual(records.map(\.output), [sampleRecord.output])
+                let fileRecords = try await cache.records(for: file) { attempts.parse(file) }
+                XCTAssertEqual(fileRecords.records.map(\.output), [sampleRecord.output])
             }
         }
 
@@ -49,8 +49,8 @@ final class ClaudeUsageCacheAdmissionTests: XCTestCase {
         let firstRecords = try await first.value
 
         XCTAssertEqual(attempts.fileNames, ["aa.jsonl"])
-        XCTAssertEqual(firstRecords.map(\.output), [sampleRecord.output])
-        XCTAssertEqual(secondRecords.map(\.output), firstRecords.map(\.output))
+        XCTAssertEqual(firstRecords.records.map(\.output), [sampleRecord.output])
+        XCTAssertEqual(secondRecords.records.map(\.output), firstRecords.records.map(\.output))
     }
 
     func test_failedParseCanBeRetried() async throws {
@@ -64,8 +64,18 @@ final class ClaudeUsageCacheAdmissionTests: XCTestCase {
             XCTFail("Expected the parse error")
         } catch ParseError.fixtureFailure {}
 
-        let records = try await cache.records(for: file) { [sampleRecord] }
-        XCTAssertEqual(records.map(\.output), [sampleRecord.output])
+        let fileRecords = try await cache.records(for: file) { [sampleRecord] }
+        XCTAssertEqual(fileRecords.records.map(\.output), [sampleRecord.output])
+    }
+
+    func test_fileRecordsRangeMatchesHalfOpenReadWindow() {
+        let fileRecords = ClaudeUsageFileRecords(records: [sampleRecord])
+        let timestamp = Date(timeIntervalSince1970: sampleRecord.timestamp)
+
+        XCTAssertTrue(fileRecords.mayContainRecords(from: timestamp, to: timestamp.addingTimeInterval(1)))
+        XCTAssertFalse(fileRecords.mayContainRecords(from: timestamp.addingTimeInterval(-1), to: timestamp))
+        XCTAssertFalse(fileRecords.mayContainRecords(from: timestamp.addingTimeInterval(0.001), to: .distantFuture))
+        XCTAssertFalse(ClaudeUsageFileRecords(records: []).mayContainRecords(from: .distantPast, to: .distantFuture))
     }
 }
 
@@ -74,7 +84,7 @@ private func joinParse(
     file: URL,
     release: DispatchSemaphore,
     parsing parse: @escaping @Sendable () throws -> [ClaudeCachedUsageRecord]) async throws
-    -> [ClaudeCachedUsageRecord] {
+    -> ClaudeUsageFileRecords {
     // Release on the same actor only after the joining cache call suspends.
     Task { releaseParser(release, on: cache) }
     return try await cache.records(for: file, parsing: parse)

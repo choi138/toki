@@ -49,7 +49,7 @@ public struct ClaudeCodeReader: TokenReader {
             do {
                 let discovered = try findUsageFiles(
                     in: canonical,
-                    withExtension: "jsonl",
+                    withExtensions: ["jsonl"],
                     maximumFileCount: limits.maximumFileCount + 1,
                     maximumEntryCount: limits.maximumEntryCount,
                     visitedEntryCount: &visitedEntryCount)
@@ -74,11 +74,18 @@ public struct ClaudeCodeReader: TokenReader {
         do {
             for file in files.sorted(by: { $0.path < $1.path }) {
                 try Task.checkCancellation()
-                let records = try await cachedUsageRecords(at: file)
-                nativeIDs.formUnion(records.map { $0.sessionID ?? usageSessionID(fromPath: file.path) })
+                let fileRecords = try await cachedUsageRecords(at: file)
+                if delegated != nil {
+                    nativeIDs.formUnion(fileRecords.sessionIDs)
+                    if fileRecords.hasRecordWithoutSessionID {
+                        nativeIDs.insert(usageSessionID(fromPath: file.path))
+                    }
+                }
                 try recordUsageEvents(
-                    records.count, total: &recordCount, maximum: limits.maximumUnreconciledEventCount)
-                sessions.append((streamID: file.path, records: records))
+                    fileRecords.records.count, total: &recordCount, maximum: limits.maximumUnreconciledEventCount)
+                // Files with no record in range contribute nothing to accumulation.
+                guard fileRecords.mayContainRecords(from: startDate, to: endDate) else { continue }
+                sessions.append((streamID: file.path, records: fileRecords.records))
             }
             try Task.checkCancellation()
         } catch {
@@ -129,7 +136,7 @@ extension ClaudeCodeReader {
             attributionHomeDirectory: attributionHomeDirectory)
     }
 
-    private func cachedUsageRecords(at url: URL) async throws -> [ClaudeCachedUsageRecord] {
+    private func cachedUsageRecords(at url: URL) async throws -> ClaudeUsageFileRecords {
         try await usageCache.records(for: url) { try Self.parseUsageRecords(at: url) }
     }
 

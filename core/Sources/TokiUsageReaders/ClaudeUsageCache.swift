@@ -16,6 +16,7 @@ public actor ClaudeUsageCache {
     private var entries: [String: ClaudeUsageCacheEntry] = [:]
     private var entryByteCounts: [String: Int] = [:]
     private var totalPayloadBytes = 0
+    private var fileRecords: [String: ClaudeUsageFileRecords] = [:]
     private var inFlight: [String: Task<[ClaudeCachedUsageRecord], Error>] = [:]
     private var batchDepth = 0
     private var hasPendingChanges = false
@@ -44,7 +45,7 @@ public actor ClaudeUsageCache {
         persistIfNeeded()
     }
 
-    func records(for url: URL) -> [ClaudeCachedUsageRecord]? {
+    func records(for url: URL) -> ClaudeUsageFileRecords? {
         loadIfNeeded()
 
         guard let fileSignature = claudeFileSignature(for: url),
@@ -56,24 +57,27 @@ public actor ClaudeUsageCache {
             return nil
         }
 
-        return cached.records
+        return fileRecords[url.path]
     }
 
     func records(
         for url: URL,
         parsing parse: @escaping @Sendable () throws -> [ClaudeCachedUsageRecord]) async throws
-        -> [ClaudeCachedUsageRecord] {
+        -> ClaudeUsageFileRecords {
         if let cached = records(for: url) { return cached }
 
         let path = url.path
-        if let task = inFlight[path] { return try await task.value }
+        if let task = inFlight[path] {
+            let parsed = try await task.value
+            return fileRecords[path] ?? ClaudeUsageFileRecords(records: parsed)
+        }
 
         let task = Task.detached { try parse() }
         inFlight[path] = task
         defer { inFlight[path] = nil }
         let parsed = try await task.value
         store(records: parsed, for: url)
-        return parsed
+        return fileRecords[path] ?? ClaudeUsageFileRecords(records: parsed)
     }
 
     func retainFiles(_ urls: Set<URL>) async {
@@ -103,6 +107,7 @@ public actor ClaudeUsageCache {
 
     public func reset() throws {
         entries = [:]
+        fileRecords = [:]
         entryByteCounts = [:]
         totalPayloadBytes = 0
         batchDepth = 0
@@ -201,6 +206,7 @@ public actor ClaudeUsageCache {
         }
 
         entries[path] = entry
+        fileRecords[path] = ClaudeUsageFileRecords(records: entry.records)
         entryByteCounts[path] = byteCount
         totalPayloadBytes = retainedPayloadBytes + byteCount
         return true
@@ -208,8 +214,45 @@ public actor ClaudeUsageCache {
 
     private func removeEntry(path: String) {
         guard entries.removeValue(forKey: path) != nil else { return }
+        fileRecords[path] = nil
         totalPayloadBytes -= entryByteCounts.removeValue(forKey: path) ?? 0
         hasPendingChanges = true
+    }
+}
+
+/// One transcript's usage records plus what readers need to skip it without scanning them.
+struct ClaudeUsageFileRecords {
+    let records: [ClaudeCachedUsageRecord]
+    let timestampBounds: ClosedRange<TimeInterval>?
+    let sessionIDs: Set<String>
+    /// Records without a session ID fall back to the path-derived session ID.
+    let hasRecordWithoutSessionID: Bool
+
+    init(records: [ClaudeCachedUsageRecord]) {
+        self.records = records
+        var bounds: ClosedRange<TimeInterval>?
+        var sessionIDs = Set<String>()
+        var hasRecordWithoutSessionID = false
+        for record in records {
+            let timestamp = record.timestamp
+            bounds = bounds.map { min($0.lowerBound, timestamp)...max($0.upperBound, timestamp) }
+                ?? timestamp...timestamp
+            if let sessionID = record.sessionID {
+                sessionIDs.insert(sessionID)
+            } else {
+                hasRecordWithoutSessionID = true
+            }
+        }
+        timestampBounds = bounds
+        self.sessionIDs = sessionIDs
+        self.hasRecordWithoutSessionID = hasRecordWithoutSessionID
+    }
+
+    /// False only when no record can fall in `[startDate, endDate)`.
+    func mayContainRecords(from startDate: Date, to endDate: Date) -> Bool {
+        guard let timestampBounds else { return false }
+        return Date(timeIntervalSince1970: timestampBounds.upperBound) >= startDate
+            && Date(timeIntervalSince1970: timestampBounds.lowerBound) < endDate
     }
 }
 

@@ -18,17 +18,14 @@ public struct GeminiReader: TokenReader {
 
     public func readUsage(from startDate: Date, to endDate: Date) async throws -> RawTokenUsage {
         var visitedEntryCount = 0
-        var files = Set<URL>()
-        for ext in ["json", "jsonl"] {
-            try files.formUnion(findUsageFiles(
-                in: chatsBaseURL,
-                withExtension: ext,
-                maximumFileCount: readLimits.maximumFileCount + 1,
-                maximumEntryCount: readLimits.maximumEntryCount,
-                visitedEntryCount: &visitedEntryCount))
-            guard files.count <= readLimits.maximumFileCount else {
-                throw PiCompatibleReaderError.tooManyFiles(files.count)
-            }
+        let files = try Set(findUsageFiles(
+            in: chatsBaseURL,
+            withExtensions: ["json", "jsonl"],
+            maximumFileCount: readLimits.maximumFileCount + 1,
+            maximumEntryCount: readLimits.maximumEntryCount,
+            visitedEntryCount: &visitedEntryCount))
+        guard files.count <= readLimits.maximumFileCount else {
+            throw PiCompatibleReaderError.tooManyFiles(files.count)
         }
         var records: [GeminiMessageIdentity: GeminiUsageRecord] = [:]
         var result = RawTokenUsage()
