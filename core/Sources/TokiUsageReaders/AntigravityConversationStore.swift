@@ -24,14 +24,49 @@ enum AntigravityCLIReaderError: LocalizedError, Equatable {
     }
 }
 
+/// Bounds what conversation reads copy into memory: blob rows across every database, and blob
+/// bytes within one database. Both are checked per row, before the row's blob is copied.
+struct AntigravityReadBudget {
+    let maximumRows: Int
+    let maximumBytesPerDatabase: Int
+    private var rowCount = 0
+    private var databaseBytes = 0
+
+    init(maximumRows: Int, maximumBytesPerDatabase: Int) {
+        self.maximumRows = maximumRows
+        self.maximumBytesPerDatabase = maximumBytesPerDatabase
+    }
+
+    mutating func beginDatabase() {
+        databaseBytes = 0
+    }
+
+    mutating func consumeRow(bytes: Int, database: URL) throws {
+        let (rows, rowOverflow) = rowCount.addingReportingOverflow(1)
+        guard !rowOverflow, rows <= maximumRows else {
+            throw PiCompatibleReaderError.tooManyEvents(rowOverflow ? Int.max : rows)
+        }
+        let (total, byteOverflow) = databaseBytes.addingReportingOverflow(bytes)
+        guard !byteOverflow, total <= maximumBytesPerDatabase else {
+            throw PiCompatibleReaderError.fileTooLarge(database)
+        }
+        rowCount = rows
+        databaseBytes = total
+    }
+}
+
 enum AntigravityConversationStore {
-    static func read(at url: URL, fallbackDate: Date) throws -> AntigravityConversation {
+    static func read(
+        at url: URL,
+        fallbackDate: Date,
+        budget: inout AntigravityReadBudget) throws -> AntigravityConversation {
         let (db, immutableSnapshot) = try open(url)
         defer { sqlite3_close(db) }
         guard sqlite3_exec(db, "BEGIN DEFERRED TRANSACTION", nil, nil, nil) == SQLITE_OK else {
             throw AntigravityCLIReaderError.sqlite(operation: "begin", code: sqlite3_errcode(db))
         }
         defer { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+        budget.beginDatabase()
 
         let tables = try Set(rows(db, "SELECT name FROM sqlite_master WHERE type = 'table'") { statement in
             sqlite3_column_text(statement, 0).map { String(cString: $0) }
@@ -40,19 +75,21 @@ enum AntigravityConversationStore {
             return AntigravityConversation(workspacePath: nil, generations: [])
         }
         let trajectory = tables.contains("trajectory_metadata_blob")
-            ? try rows(db, "SELECT data FROM trajectory_metadata_blob LIMIT 1") { blob($0, column: 0) }.first
+            ? try rows(db, "SELECT data FROM trajectory_metadata_blob LIMIT 1") {
+                try blob($0, column: 0, from: url, budget: &budget)
+            }.first
             : nil
         // step_type 15 is a planner (model) turn; `#1` stamps it, `#9.#11` and `#20.#3` join it
         // to its generation by response ID and generation index.
         let steps = tables.contains("steps")
             ? try rows(db, "SELECT metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL") {
-                blob($0, column: 0)
+                try blob($0, column: 0, from: url, budget: &budget)
             }
             : []
         let generationRows = try rows(db, "SELECT idx, data FROM gen_metadata ORDER BY idx") { statement in
             let index: Int64? = sqlite3_column_type(statement, 0) == SQLITE_NULL
                 ? nil : sqlite3_column_int64(statement, 0)
-            return blob(statement, column: 1).map { (index: index, data: $0) }
+            return try blob(statement, column: 1, from: url, budget: &budget).map { (index: index, data: $0) }
         }
         if let immutableSnapshot, !immutableSnapshot.isCurrent() {
             throw AntigravityCLIReaderError.changedDuringImmutableRead
@@ -92,8 +129,13 @@ enum AntigravityConversationStore {
         return url.path.trimmedNonEmpty
     }
 
-    private static func blob(_ statement: OpaquePointer?, column: Int32) -> [UInt8]? {
+    private static func blob(
+        _ statement: OpaquePointer?,
+        column: Int32,
+        from database: URL,
+        budget: inout AntigravityReadBudget) throws -> [UInt8]? {
         let count = Int(sqlite3_column_bytes(statement, column))
+        try budget.consumeRow(bytes: count, database: database)
         guard count > 0, let pointer = sqlite3_column_blob(statement, column) else { return nil }
         return Array(UnsafeRawBufferPointer(start: pointer, count: count))
     }
@@ -101,7 +143,7 @@ enum AntigravityConversationStore {
     private static func rows<Row>(
         _ db: OpaquePointer,
         _ sql: String,
-        _ decode: (OpaquePointer?) -> Row?) throws -> [Row] {
+        _ decode: (OpaquePointer?) throws -> Row?) throws -> [Row] {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             throw AntigravityCLIReaderError.sqlite(operation: "prepare", code: sqlite3_errcode(db))
@@ -109,12 +151,13 @@ enum AntigravityConversationStore {
         defer { sqlite3_finalize(statement) }
         var result: [Row] = []
         while true {
+            try Task.checkCancellation()
             let status = sqlite3_step(statement)
             if status == SQLITE_DONE { return result }
             guard status == SQLITE_ROW else {
                 throw AntigravityCLIReaderError.sqlite(operation: "step", code: status)
             }
-            if let row = decode(statement) {
+            if let row = try decode(statement) {
                 result.append(row)
             }
         }
@@ -242,6 +285,8 @@ enum ProtobufWire {
         while position < buffer.endIndex, shift < 64 {
             let byte = buffer[position]
             position += 1
+            // The tenth byte may carry only bit 63; anything larger overflows UInt64.
+            if shift == 63, byte > 1 { return nil }
             result |= UInt64(byte & 0x7F) << shift
             if byte & 0x80 == 0 { return result }
             shift += 7

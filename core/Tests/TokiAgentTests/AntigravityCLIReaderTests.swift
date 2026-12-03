@@ -271,4 +271,95 @@ extension AntigravityCLIReaderTests {
             usage.tokenEvents.map(\.model),
             ["gemini-4-hydrogen", "gemini-3.1-pro", "gemini-3.5-flash", "gemini-default"])
     }
+
+    func test_labelTiedToTwoModelsDoesNotFallBackToItsFixedMapping() async throws {
+        let fixture = try AntigravityCLIFixture()
+        defer { fixture.remove() }
+        try fixture.writeConversation(generations: inOrder([
+            Generation(responseID: "a", model: "gemini-4-neon", label: "Gemini 3.5 Flash (High)"),
+            Generation(responseID: "b", model: "gemini-4-hydrogen", label: "Gemini 3.5 Flash (High)"),
+            Generation(responseID: "c", model: nil, label: "Gemini 3.5 Flash (High)"),
+        ]))
+
+        let usage = try await read(fixture)
+
+        XCTAssertEqual(usage.tokenEvents.map(\.model), ["gemini-4-neon", "gemini-4-hydrogen", nil])
+    }
+
+    func test_routesToOnePublicModelStillCountAsTheConversationsOnlyModel() async throws {
+        let fixture = try AntigravityCLIFixture()
+        defer { fixture.remove() }
+        try fixture.writeConversation(generations: inOrder([
+            Generation(responseID: "a", model: "gemini-3-flash-a", label: "Gemini 3.5 Flash (High)"),
+            Generation(responseID: "b", model: "gemini-3-flash-b", label: "Gemini 3.5 Flash (High)"),
+            Generation(responseID: "c", model: nil, label: nil),
+        ]))
+
+        let usage = try await read(fixture)
+
+        XCTAssertEqual(usage.tokenEvents.map(\.model), Array(repeating: "gemini-3.5-flash", count: 3))
+    }
+}
+
+// MARK: - Duplicates and bounds
+
+extension AntigravityCLIReaderTests {
+    func test_outOfWindowCopyDoesNotSuppressItsInWindowDuplicate() async throws {
+        let fixture = try AntigravityCLIFixture()
+        defer { fixture.remove() }
+        try fixture.writeConversation(generations: [
+            Generation(responseID: "shared", stampedAt: AntigravityCLIFixture.date.addingTimeInterval(-2 * 86400)),
+            Generation(responseID: "shared", stampedAt: AntigravityCLIFixture.date),
+        ])
+
+        let usage = try await read(fixture)
+
+        XCTAssertEqual(usage.tokenEvents.map(\.timestamp), [AntigravityCLIFixture.date])
+    }
+
+    func test_rowBudgetStopsTheReadBeforeEveryRowIsCopied() async throws {
+        let fixture = try AntigravityCLIFixture()
+        defer { fixture.remove() }
+        try fixture.writeConversation(
+            generations: (0..<3).map { Generation(responseID: "r\($0)") },
+            steps: (0..<3).map { Step(date: AntigravityCLIFixture.date, responseID: "r\($0)") })
+        // Two events allow four examined rows: the trajectory row and three steps fit, the
+        // first generation row does not.
+        let reader = AntigravityCLIReader(
+            conversationsURL: fixture.conversationsRoot,
+            limits: PiCompatibleReadLimits(
+                maximumFileCount: 10, maximumFileBytes: 1 << 20, maximumLineBytes: 1 << 20, maximumEventCount: 2))
+
+        do {
+            _ = try await reader.readUsage(from: start, to: end)
+            XCTFail("Expected the row budget to stop the read")
+        } catch let error as PiCompatibleReaderError {
+            XCTAssertEqual(error, .tooManyEvents(5))
+        }
+    }
+
+    func test_byteBudgetStopsAnOversizedDatabase() async throws {
+        let fixture = try AntigravityCLIFixture()
+        defer { fixture.remove() }
+        try fixture.writeConversation(generations: [Generation(responseID: "r1")])
+        let reader = AntigravityCLIReader(
+            conversationsURL: fixture.conversationsRoot,
+            limits: PiCompatibleReadLimits(
+                maximumFileCount: 10, maximumFileBytes: 8, maximumLineBytes: 1 << 20, maximumEventCount: 100))
+
+        do {
+            _ = try await reader.readUsage(from: start, to: end)
+            XCTFail("Expected the byte budget to stop the read")
+        } catch let PiCompatibleReaderError.fileTooLarge(url) {
+            XCTAssertEqual(url.lastPathComponent, "conversation-1.db")
+        }
+    }
+
+    func test_varintWiderThanUInt64IsRejected() {
+        let maximum: [UInt8] = [0x08] + Array(repeating: 0xFF, count: 9) + [0x01]
+        let overflowing: [UInt8] = [0x08] + Array(repeating: 0xFF, count: 9) + [0x02]
+
+        XCTAssertEqual(ProtobufWire.varint(1, in: maximum[...]), UInt64.max)
+        XCTAssertNil(ProtobufWire.varint(1, in: overflowing[...]))
+    }
 }

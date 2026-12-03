@@ -1,3 +1,4 @@
+import SwiftUI
 import TokiUsageReaders
 import XCTest
 @testable import Toki
@@ -258,5 +259,14 @@ private actor SettingsPricingFetchGate {
     func releaseFirstRequest(with data: Data) {
         firstRequestContinuation?.resume(returning: data)
         firstRequestContinuation = nil
+    }
+}
+
+final class PanelPaletteTests: XCTestCase {
+    func test_antigravityCLIHasItsOwnAccentColor() {
+        let color = panelAccentColor(forSource: "Antigravity CLI")
+
+        XCTAssertEqual(color, Color(red: 0.36, green: 0.62, blue: 1.0))
+        XCTAssertNotEqual(color, panelAccentColor(forSource: "Unregistered Source"))
     }
 }

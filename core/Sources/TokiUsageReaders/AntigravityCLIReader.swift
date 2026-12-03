@@ -62,7 +62,9 @@ public struct AntigravityCLIReader: TokenReader {
         var result = RawTokenUsage()
         var activityEvents: [ActivityTimeEvent<String>] = []
         var seenResponseIDs = Set<String>()
-        var examinedEventCount = 0
+        var budget = AntigravityReadBudget(
+            maximumRows: limits.maximumUnreconciledEventCount,
+            maximumBytesPerDatabase: limits.maximumFileBytes)
 
         // A generation is stored before its database is modified, so a database last modified
         // before the window cannot contain a generation inside it.
@@ -70,11 +72,8 @@ public struct AntigravityCLIReader: TokenReader {
             try Task.checkCancellation()
             let conversation = try AntigravityConversationStore.read(
                 at: database.url,
-                fallbackDate: database.lastModified)
-            try recordUsageEvents(
-                conversation.generations.count,
-                total: &examinedEventCount,
-                maximum: limits.maximumUnreconciledEventCount)
+                fallbackDate: database.lastModified,
+                budget: &budget)
             let streamID = "antigravitycli:" + SnapshotCipher.digest(database.conversationID)
             let attribution = UsageAttribution(
                 projectPath: conversation.workspacePath,
@@ -83,11 +82,12 @@ public struct AntigravityCLIReader: TokenReader {
 
             for generation in conversation.generations {
                 try Task.checkCancellation()
-                if let responseID = generation.responseID,
-                   !seenResponseIDs.insert(responseID).inserted {
+                // Only a counted generation claims its response ID, so an out-of-window or
+                // unusable copy cannot suppress a counted one.
+                guard generation.date >= startDate, generation.date < endDate else { continue }
+                if let responseID = generation.responseID, seenResponseIDs.contains(responseID) {
                     continue
                 }
-                guard generation.date >= startDate, generation.date < endDate else { continue }
                 let tokens = generation.tokens
                 guard let totalTokens = result.accumulateTokenCounts(
                     input: tokens.input,
@@ -95,6 +95,9 @@ public struct AntigravityCLIReader: TokenReader {
                     cacheRead: tokens.cacheRead,
                     cacheWrite: tokens.cacheWrite,
                     reasoning: tokens.reasoning) else { continue }
+                if let responseID = generation.responseID {
+                    seenResponseIDs.insert(responseID)
+                }
                 let price = generation.model.flatMap { Self.price(for: $0, at: generation.date) }
                 let cost = price?.cost(
                     input: tokens.input,
@@ -264,9 +267,13 @@ enum AntigravityGenerationParser {
             ?? context.sessionDate
 
         let responseModel = ProtobufWire.string(19, in: chatModel)
+        let label = ProtobufWire.string(21, in: chatModel)
+        // A label this file ties to two different models must not fall back to its fixed mapping.
+        let labelModel = context.sessionModels.isAmbiguous(label)
+            ? nil : label.flatMap(AntigravityModels.modelID(forDisplayLabel:))
         let rawModel = responseModel.flatMap { AntigravityModels.isRoutingLabel($0) ? nil : $0 }
-            ?? context.sessionModels.recover(label: ProtobufWire.string(21, in: chatModel))
-            ?? ProtobufWire.string(21, in: chatModel).flatMap(AntigravityModels.modelID(forDisplayLabel:))
+            ?? context.sessionModels.recover(label: label)
+            ?? labelModel
             ?? responseModel
         return AntigravityGeneration(
             date: date,
@@ -281,6 +288,7 @@ enum AntigravityGenerationParser {
 /// A display label is only a join key inside one file and never a pricing key.
 struct AntigravitySessionModels {
     private var modelByLabel: [String: String] = [:]
+    private var ambiguousLabels: Set<String> = []
     private var soleModel: String?
 
     init(chatModels: [ArraySlice<UInt8>]) {
@@ -296,7 +304,7 @@ struct AntigravitySessionModels {
                 }
                 continue
             }
-            distinctModels.insert(model)
+            distinctModels.insert(AntigravityModels.canonicalModelID(model))
             guard let label else { continue }
             switch candidates[label] {
             case .none:
@@ -310,6 +318,7 @@ struct AntigravitySessionModels {
             }
         }
         modelByLabel = candidates.compactMapValues { $0 }
+        ambiguousLabels = Set(candidates.keys.filter { modelByLabel[$0] == nil })
         // A label no generation identified proves the file used a model it never names, so a
         // single named model is not the only model and must not absorb unlabelled generations.
         let everyLabelIdentified = unresolvedLabels.allSatisfy { modelByLabel[$0] != nil }
@@ -319,6 +328,10 @@ struct AntigravitySessionModels {
     func recover(label: String?) -> String? {
         guard let label else { return soleModel }
         return modelByLabel[label]
+    }
+
+    func isAmbiguous(_ label: String?) -> Bool {
+        label.map(ambiguousLabels.contains) ?? false
     }
 }
 
