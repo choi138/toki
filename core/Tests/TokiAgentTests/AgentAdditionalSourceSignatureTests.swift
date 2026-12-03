@@ -110,6 +110,7 @@ final class AgentAdditionalRegistryTests: XCTestCase {
                 "Kimi Code",
                 "Qwen CLI",
                 "Grok CLI",
+                "Antigravity CLI",
             ])
         XCTAssertFalse(names.contains("Remote Devices"))
     }

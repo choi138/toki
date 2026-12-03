@@ -26,6 +26,7 @@ final class UsagePanelSettings: ObservableObject {
         "Kimi Code",
         "Qwen CLI",
         "Grok CLI",
+        "Antigravity CLI",
         "Remote Devices",
     ]
 

@@ -5,9 +5,9 @@
   "scope": "Assembled M0–M2 integration for 17 common clients / 18 readers; correctness gates passed for listed fixtures; performance acceptance and complete parity are not claimed",
   "counts": {
     "upstreamClients": 53,
-    "commonClients": 17,
-    "defaultRegisteredReaders": 18,
-    "deferredNewClients": 36
+    "commonClients": 19,
+    "defaultRegisteredReaders": 20,
+    "deferredNewClients": 34
   },
   "statusMeaning": {
     "existing": "Baseline reader declaration/source only, not verification",
@@ -2127,8 +2127,11 @@
       "pinnedSHA": "3bd6dceb98925edab4e149c9bb1cf3fec9123f17",
       "clientID": "antigravity-cli",
       "os": {
-        "tokiTarget": [],
-        "executionEvidence": "unverified",
+        "tokiTarget": [
+          "macOS",
+          "Linux"
+        ],
+        "executionEvidence": "macOS core suite passed; no Linux or native UI execution evidence recorded for this reader",
         "upstreamRootKind": "EnvVar",
         "upstreamWindows": "Not a Toki target; no Windows runtime claim"
       },
@@ -2146,39 +2149,57 @@
         "upstreamRegistry": [
           "~/.gemini/antigravity-cli/conversations"
         ],
-        "toki": []
+        "toki": [
+          "~/.gemini/antigravity-cli/conversations/<conversation id>.db"
+        ]
       },
       "overridePaths": {
         "upstreamRegistry": [
           "GEMINI_CLI_HOME"
         ],
-        "toki": []
+        "toki": [
+          "GEMINI_CLI_HOME selects the Gemini home; only antigravity-cli/conversations/*.db is read",
+          "Explicit conversations-directory initializer remains scoped to the requested directory"
+        ]
       },
       "formats": {
         "upstreamRegistryPattern": "*.db",
-        "toki": []
+        "toki": [
+          "agy SQLite conversation databases: gen_metadata GeneratorMetadata protobuf rows, steps planner-turn timestamps, and trajectory_metadata_blob created-at and workspace URI"
+        ]
       },
-      "modelStatus": "not implemented",
-      "tokenStatus": "not implemented",
-      "pricingStatus": "not implemented; no catalog expansion",
-      "fixtureEvidence": [],
-      "reader": [],
-      "readerNames": [],
-      "status": "planned",
-      "disposition": "deferred-new-client",
+      "modelStatus": "chatModel #19 response model; a missing #19 is recovered from a same-file sibling sharing the #21 display label; internal Antigravity routes resolve to public model IDs and unresolved generations stay unattributed",
+      "tokenStatus": "Per generation: #2 input, #10 response output (else #3 minus #9), #9 thinking as reasoning, #5 cache read, #4 cache write; all-zero rows skipped and repeated #11 response IDs counted once",
+      "pricingStatus": "Curated table first, then the public catalog entry for the bare ID, then its gemini/<model> Google entry; no curated catalog expansion",
+      "fixtureEvidence": [
+        "core/Tests/TokiAgentTests/AntigravityCLIReaderTests.swift",
+        "core/Tests/TokiAgentTests/AntigravityCLISnapshotTests.swift",
+        "core/Tests/TokiAgentTests/AntigravityCLITestSupport.swift"
+      ],
+      "reader": [
+        "core/Sources/TokiUsageReaders/AntigravityCLIReader.swift"
+      ],
+      "readerNames": [
+        "Antigravity CLI"
+      ],
+      "status": "implemented",
+      "disposition": "common-existing-client",
       "limitations": [
-        "Not implemented in this M0–M2 candidate; separate client spec/fixture/authorization required.",
+        "Parser semantics follow junhoyeo/tokscale@255ef3364331ac6e18278f41de56f33f9b70f1ea, newer than the pinned registry SHA; the registry row above remains pinned provenance.",
+        "Generations are dated by gen_metadata #9.#4 (agy <= 1.1.17), then the matching steps planner turn, then the conversation created-at, then file mtime; the inferred agy 1.1.18 #9.#10 timestamp reading is not ported.",
+        "Thinking-level variants of one model (Low/Medium/High) collapse to its public model ID because they share one price.",
+        "The Antigravity IDE language-server sync, the IDE extension store (~/.gemini/antigravity/conversations), and subscription quota are not read.",
         "Registry metadata is provenance, not exhaustive product support or execution evidence."
       ],
       "verification": {
-        "worker": "source inspection only",
+        "worker": "source inspection plus a local real-store read reconciled against an independent decode of the same databases",
         "green": "unverified",
-        "consumer": "unverified",
+        "consumer": "Reader, registry and assembled snapshot suites passed on macOS",
         "nativeUI": "unverified",
         "linux": "unverified",
         "performance": "unverified"
       },
-      "fixtureEvidenceStatus": "No scoped fixture evidence listed; source inventory only"
+      "fixtureEvidenceStatus": "Listed synthetic fixtures executed in the macOS core suite; no production session data is committed"
     },
     {
       "pinnedSHA": "3bd6dceb98925edab4e149c9bb1cf3fec9123f17",
