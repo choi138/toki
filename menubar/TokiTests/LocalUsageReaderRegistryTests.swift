@@ -31,6 +31,7 @@ final class LocalUsageReaderRegistryTests: XCTestCase {
                 "Kimi Code",
                 "Qwen CLI",
                 "Grok CLI",
+                "Antigravity CLI",
             ])
     }
 
@@ -50,6 +51,9 @@ final class LocalUsageReaderRegistryTests: XCTestCase {
         XCTAssertEqual(paths.ampThreads.path, "/tmp/toki-xdg-data/amp/threads")
         XCTAssertEqual(paths.openCodeDatabase.path, "/tmp/toki-xdg-data/opencode/opencode.db")
         XCTAssertEqual(paths.grokSessions.path, "/tmp/toki-reader-home/.grok/sessions")
+        XCTAssertEqual(
+            paths.antigravityCLIConversations.path,
+            "/tmp/toki-reader-home/.gemini/antigravity-cli/conversations")
         XCTAssertEqual(
             paths.senpiSessionDirectories.map(\.path),
             [

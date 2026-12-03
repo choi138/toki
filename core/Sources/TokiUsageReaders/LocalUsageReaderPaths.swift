@@ -148,6 +148,10 @@ public struct LocalUsageReaderPaths: Equatable {
         geminiHome.appendingPathComponent("tmp")
     }
 
+    public var antigravityCLIConversations: URL {
+        geminiHome.appendingPathComponent("antigravity-cli/conversations")
+    }
+
     public var gjcSessions: URL {
         gjcSessionRoots[0]
     }

@@ -181,6 +181,10 @@ extension LocalUsageReaderRegistry {
                 sourceSignatureStrategy: .allFiles,
                 collectorRevision: 1,
                 sourceLocationsResolver: grok.selectedSourceLocations),
+            LocalUsageReaderDescriptor(
+                reader: AntigravityCLIReader(conversationsURLOverride: paths.antigravityCLIConversations),
+                sourceLocations: [.directory(paths.antigravityCLIConversations, extensions: ["db", "db-wal"])],
+                sourceSignatureStrategy: .allFiles),
         ]
     }
 

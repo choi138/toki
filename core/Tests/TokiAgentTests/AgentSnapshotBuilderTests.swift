@@ -73,7 +73,7 @@ final class AgentSnapshotBuilderTests: XCTestCase {
                 "OpenClaw",
                 "GitHub Copilot CLI",
                 "Kimi CLI", "Kimi Code", "Qwen CLI",
-                "Grok CLI",
+                "Grok CLI", "Antigravity CLI",
             ])
         XCTAssertFalse(names.contains("Remote Devices"))
     }

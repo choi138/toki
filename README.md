@@ -160,6 +160,7 @@ remote service is required for local readers.
 | **Kimi Code** | `~/.kimi-code/**/*.jsonl` | Reads local Kimi Code sessions. |
 | **Qwen CLI** | `~/.qwen/**/*.jsonl` | Reads local Qwen CLI project sessions. |
 | **Grok CLI** | `~/.grok/sessions/**/usage.json` | Reads per-turn token deltas, per-model breakdown, and reported cost from per-session usage records. |
+| **Antigravity CLI** | `~/.gemini/antigravity-cli/conversations/*.db` (or `$GEMINI_CLI_HOME/antigravity-cli/conversations`) | Reads per-generation token usage, model, and workspace from local `agy` conversation databases. |
 | **Remote Toki Agent** | The supported stores above under the remote user's home/XDG directories | Optional outbound-only Linux/macOS Agent uses the same local reader registry and uploads per-device encrypted usage snapshots through a Hub. |
 
 ### Model Coverage

@@ -9,8 +9,8 @@ Registry/scanner content hashes and all 53 registry entries are retained in
 [tokscale-clients.pinned.json](tokscale-clients.pinned.json).
 
 [tokscale-coverage.json](tokscale-coverage.json) is the machine-readable inventory:
-53 distinct upstream client IDs, 18 common clients corresponding to 19 default
-Toki readers, and 35 explicitly deferred new clients. Kimi CLI and Kimi Code map
+53 distinct upstream client IDs, 19 common clients corresponding to 20 default
+Toki readers, and 34 explicitly deferred new clients. Kimi CLI and Kimi Code map
 to the one upstream `kimi` ID. Desktop, headless, database and archive variants
 are format/product subfeatures; they do not increase the registry count.
 
@@ -49,6 +49,7 @@ rules remain in their dedicated resolver.
 | `openclaw` → OpenClaw | All four injected-home agents roots: `.openclaw`, `.clawdbot`, `.moltbot`, `.moldbot`; nested JSONL, arbitrary deleted/reset suffixes and SQLite transcript events. Same fresh bounded classifier supplies canonical mount/signature paths without mtime cutoff. | Compressed archives and embedded Codex/app-server reassignment remain deferred. Explicit root initializers remain exclusive. |
 | `cursor` → Cursor | Unmodified baseline OS-specific local Cursor SQLite reader. | Explicitly excluded. Upstream account-cache JSON/CSV is a different data surface; registry overlap does not imply equivalence. |
 | `grok` → Grok CLI | `GROK_HOME/sessions`, default `~/.grok/sessions`; per-session `usage.json` turn deltas with per-model breakdown and reported `costUsdTicks`, plus sibling `summary.json` for cwd and title. | Pinned upstream pattern is `updates.jsonl`; its `turn_completed` numbers duplicate `usage.json`, which is read instead. Discovery is fixed at `sessions/<project>/<session>`, so a session's own `subagents/` children are not rescanned; each subagent is counted once under its own session directory. No pricing expansion — unpriced models stay unpriced rather than estimated. |
+| `antigravity-cli` → Antigravity CLI | `GEMINI_CLI_HOME/antigravity-cli/conversations`, default `~/.gemini/antigravity-cli/conversations`; one `agy` SQLite database per conversation. `gen_metadata` protobuf rows supply tokens, response ID and model; `steps` planner turns date each generation; `trajectory_metadata_blob` supplies created-at and workspace. | Parser semantics follow tokscale@255ef33, newer than the pinned registry SHA. The inferred agy 1.1.18 `#9.#10` timestamp, the IDE language-server sync, the IDE extension store and subscription quota are not ported. Thinking-level variants collapse to the public model ID; bare `gemini-4-*` IDs price through the catalog's `gemini/` Google entry. |
 
 The audit includes the full pinned `clients.rs` registry and `scanner.rs`
 supplemental paths, plus the common clients' parsers. See
@@ -98,12 +99,12 @@ excluded; explicitly selected root symlinks are canonicalized at read time.
 
 ## Explicit new-client deferral
 
-Each of these 35 IDs has its own `planned` / `deferred-new-client` row, empty
+Each of these 34 IDs has its own `planned` / `deferred-new-client` row, empty
 reader list and stated limitation in the JSON manifest:
 
 ```text
 roocode kilocode mux kilo crush goose codebuff antigravity zed kiro trae warp
-cline jcode commandcode micode antigravity-cli junie zcode opencodereview
+cline jcode commandcode micode junie zcode opencodereview
 codebuddy workbuddy devin-cli devin-desktop augment reasonix prime-agent freebuff
 cherrystudio dsh mcode fx lmstudio unsloth hindsight
 ```
