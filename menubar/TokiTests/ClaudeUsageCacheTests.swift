@@ -88,6 +88,33 @@ final class ClaudeUsageCacheTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: cacheURL.path))
     }
 
+    func test_readOutputTokensCountsTranscriptAddedAfterEarlierRead() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("toki-claude-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projects = root.appendingPathComponent("projects", isDirectory: true)
+        let firstProject = projects.appendingPathComponent("-first", isDirectory: true)
+        try FileManager.default.createDirectory(at: firstProject, withIntermediateDirectories: true)
+        let now = Date()
+        let start = now.addingTimeInterval(-3600)
+        try Data(assistantLine(id: "first", at: now.addingTimeInterval(-120), output: 7).utf8)
+            .write(to: firstProject.appendingPathComponent("first.jsonl"))
+        let reader = ClaudeCodeReader(
+            projectsURLOverride: projects,
+            usageCache: ClaudeUsageCache(cacheURL: root.appendingPathComponent("cache.json")),
+            fileIndex: UsageFileTreeIndex())
+
+        let before = try await reader.readOutputTokens(from: start, to: now)
+        let secondProject = projects.appendingPathComponent("-second", isDirectory: true)
+        try FileManager.default.createDirectory(at: secondProject, withIntermediateDirectories: true)
+        try Data(assistantLine(id: "second", at: now.addingTimeInterval(-60), output: 5).utf8)
+            .write(to: secondProject.appendingPathComponent("second.jsonl"))
+        let after = try await reader.readOutputTokens(from: start, to: now)
+
+        XCTAssertEqual(before, 7)
+        XCTAssertEqual(after, 12)
+    }
+
     func test_persistingBatchFlushesWhenOverlappingNonPersistingBatchEndsLast() async throws {
         let wasPersisted = try await persistsAfterOverlappingBatches(endingOrder: [true, false])
         XCTAssertTrue(wasPersisted)

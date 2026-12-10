@@ -8,12 +8,14 @@ public struct ClaudeCodeReader: TokenReader {
     private let projectsURLOverride: URL?
     private let transcriptsURLOverride: URL?
     private let usageCache: ClaudeUsageCache
-    private let attributionHomeDirectory: URL
+    private let fileIndex: UsageFileTreeIndex
+    let attributionHomeDirectory: URL
     private let delegatedUsageSource: HermesDelegateUsageSource?
 
     public init(
         projectsURLOverride: URL? = nil,
         usageCache: ClaudeUsageCache = .shared,
+        fileIndex: UsageFileTreeIndex = .shared,
         transcriptsURLOverride: URL? = nil,
         attributionHomeDirectory: URL? = nil,
         delegatedLogsURL: URL? = nil) {
@@ -21,6 +23,7 @@ public struct ClaudeCodeReader: TokenReader {
         self.transcriptsURLOverride = transcriptsURLOverride
             ?? (projectsURLOverride == nil ? homeDir().appendingPathComponent(".claude/transcripts") : nil)
         self.usageCache = usageCache
+        self.fileIndex = fileIndex
         self.attributionHomeDirectory = attributionHomeDirectory
             ?? Self.resolveAttributionHomeDirectory(projectsURLOverride: projectsURLOverride)
         delegatedUsageSource = delegatedLogsURL.map { HermesDelegateUsageSource(root: $0, provider: .claude) }
@@ -35,19 +38,31 @@ public struct ClaudeCodeReader: TokenReader {
     }
 
     func readUsage(from startDate: Date, to endDate: Date, maintainsCache: Bool) async throws -> RawTokenUsage {
+        let scan = try await scanSessions(from: startDate, to: endDate, maintainsCache: maintainsCache)
+        var result = Self.usage(
+            fromSessions: scan.sessions, from: startDate, to: endDate,
+            source: name, attributionHomeDirectory: attributionHomeDirectory,
+            transcriptStreamIDs: scan.transcriptStreamIDs, excludingSessionIDs: scan.completedSessionIDs)
+        result += scan.delegatedUsage(from: startDate, to: endDate)
+        try Task.checkCancellation()
+        guard result.tokenEvents.count <= PiCompatibleReadLimits.default.maximumEventCount else {
+            throw PiCompatibleReaderError.tooManyEvents(result.tokenEvents.count)
+        }
+        return result
+    }
+
+    func scanSessions(from startDate: Date, to endDate: Date, maintainsCache: Bool) async throws -> ClaudeSessionScan {
         let limits = PiCompatibleReadLimits.default
-        let delegated = try await delegatedUsageSource?.read()
-        let completedIDs = delegated?.completedSessionIDs ?? []
+        var scan = try await ClaudeSessionScan(delegated: delegatedUsageSource?.read())
         var visitedEntryCount = 0
         var files = Set<URL>()
         var seenRoots = Set<URL>()
-        var transcriptStreamIDs = Set<String>()
         let transcriptRoot = transcriptsURLOverride?.resolvingSymlinksInPath().standardizedFileURL
         for root in [projectsURL] + [transcriptsURLOverride].compactMap({ $0 }) {
             let canonical = root.resolvingSymlinksInPath().standardizedFileURL
             guard seenRoots.insert(canonical).inserted else { continue }
             do {
-                let discovered = try findUsageFiles(
+                let discovered = try fileIndex.files(
                     in: canonical,
                     withExtensions: ["jsonl"],
                     maximumFileCount: limits.maximumFileCount + 1,
@@ -55,7 +70,7 @@ public struct ClaudeCodeReader: TokenReader {
                     visitedEntryCount: &visitedEntryCount)
                 files.formUnion(discovered)
                 if canonical == transcriptRoot {
-                    transcriptStreamIDs.formUnion(discovered.map(\.path))
+                    scan.transcriptStreamIDs.formUnion(discovered.map(\.path))
                 }
             } catch {
                 throw ClaudeReadDiagnostic.redactingPaths(in: error)
@@ -68,24 +83,22 @@ public struct ClaudeCodeReader: TokenReader {
             await usageCache.retainFiles(files)
         }
         await usageCache.beginBatch()
-        var sessions: [(streamID: String, records: [ClaudeCachedUsageRecord])] = []
         var recordCount = 0
-        var nativeIDs = Set<String>()
         do {
             for file in files.sorted(by: { $0.path < $1.path }) {
                 try Task.checkCancellation()
                 let fileRecords = try await cachedUsageRecords(at: file)
-                if delegated != nil {
-                    nativeIDs.formUnion(fileRecords.sessionIDs)
+                if scan.delegated != nil {
+                    scan.nativeSessionIDs.formUnion(fileRecords.sessionIDs)
                     if fileRecords.hasRecordWithoutSessionID {
-                        nativeIDs.insert(usageSessionID(fromPath: file.path))
+                        scan.nativeSessionIDs.insert(usageSessionID(fromPath: file.path))
                     }
                 }
                 try recordUsageEvents(
                     fileRecords.records.count, total: &recordCount, maximum: limits.maximumUnreconciledEventCount)
                 // Files with no record in range contribute nothing to accumulation.
                 guard fileRecords.mayContainRecords(from: startDate, to: endDate) else { continue }
-                sessions.append((streamID: file.path, records: fileRecords.records))
+                scan.sessions.append((streamID: file.path, records: fileRecords.records))
             }
             try Task.checkCancellation()
         } catch {
@@ -94,16 +107,22 @@ public struct ClaudeCodeReader: TokenReader {
         }
 
         await usageCache.endBatch(persisting: maintainsCache)
-        var result = Self.usage(
-            fromSessions: sessions, from: startDate, to: endDate,
-            source: name, attributionHomeDirectory: attributionHomeDirectory,
-            transcriptStreamIDs: transcriptStreamIDs, excludingSessionIDs: completedIDs)
-        result += delegated?.usage(from: startDate, to: endDate, nativeSessionIDs: nativeIDs) ?? RawTokenUsage()
-        try Task.checkCancellation()
-        guard result.tokenEvents.count <= limits.maximumEventCount else {
-            throw PiCompatibleReaderError.tooManyEvents(result.tokenEvents.count)
-        }
-        return result
+        return scan
+    }
+}
+
+struct ClaudeSessionScan {
+    let delegated: HermesDelegateUsage?
+    var sessions: [(streamID: String, records: [ClaudeCachedUsageRecord])] = []
+    var transcriptStreamIDs = Set<String>()
+    var nativeSessionIDs = Set<String>()
+
+    var completedSessionIDs: Set<String> {
+        delegated?.completedSessionIDs ?? []
+    }
+
+    func delegatedUsage(from startDate: Date, to endDate: Date) -> RawTokenUsage {
+        delegated?.usage(from: startDate, to: endDate, nativeSessionIDs: nativeSessionIDs) ?? RawTokenUsage()
     }
 }
 
@@ -219,6 +238,40 @@ extension ClaudeCodeReader {
             activityEvents: activityByKey.values.flatMap(\.events),
             source: source,
             clippingEndDate: endDate)
+    }
+
+    /// Matches `usage(fromSessions:...).outputTokens` and its deduplicated entry count without pricing,
+    /// attribution, or activity-time work; attribution is resolved only when delegated sessions need excluding.
+    static func outputTokenTotals(
+        fromSessions sessions: [(streamID: String, records: [ClaudeCachedUsageRecord])],
+        from startDate: Date,
+        to endDate: Date,
+        attributionHomeDirectory: URL,
+        transcriptStreamIDs: Set<String>,
+        excludingSessionIDs: Set<String>) -> (outputTokens: Int, entryCount: Int) {
+        var outputByKey: [String: (output: Int, attribution: UsageAttribution?)] = [:]
+        for session in sessions {
+            let inferProjectFromStream = !transcriptStreamIDs.contains(session.streamID)
+            for record in session.records {
+                let date = Date(timeIntervalSince1970: record.timestamp)
+                guard date >= startDate, date < endDate else { continue }
+                let key = record.requestId ?? record.messageID ?? "\(session.streamID)#\(record.lineIndex)"
+                let recordAttribution = excludingSessionIDs.isEmpty ? nil : attribution(
+                    for: record,
+                    streamID: session.streamID,
+                    homeDirectory: attributionHomeDirectory,
+                    inferProjectFromStream: inferProjectFromStream)
+                if let existing = outputByKey[key] {
+                    outputByKey[key] = (
+                        max(existing.output, record.output),
+                        bestUsageAttribution(existing.attribution, recordAttribution))
+                } else {
+                    outputByKey[key] = (record.output, recordAttribution)
+                }
+            }
+        }
+        let kept = outputByKey.values.filter { !excludingSessionIDs.contains($0.attribution?.sessionID ?? "") }
+        return (kept.reduce(0) { $0 + $1.output }, kept.count)
     }
 
     private static func usage(
