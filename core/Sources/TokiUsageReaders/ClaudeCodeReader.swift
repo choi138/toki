@@ -248,8 +248,8 @@ extension ClaudeCodeReader {
         to endDate: Date,
         attributionHomeDirectory: URL,
         transcriptStreamIDs: Set<String>,
-        excludingSessionIDs: Set<String>) -> (outputTokens: Int, entryCount: Int) {
-        var outputByKey: [String: (output: Int, attribution: UsageAttribution?)] = [:]
+        excludingSessionIDs: Set<String>) -> (outputTokens: Int, eventCount: Int) {
+        var entriesByKey: [String: Entry] = [:]
         for session in sessions {
             let inferProjectFromStream = !transcriptStreamIDs.contains(session.streamID)
             for record in session.records {
@@ -261,17 +261,27 @@ extension ClaudeCodeReader {
                     streamID: session.streamID,
                     homeDirectory: attributionHomeDirectory,
                     inferProjectFromStream: inferProjectFromStream)
-                if let existing = outputByKey[key] {
-                    outputByKey[key] = (
-                        max(existing.output, record.output),
-                        bestUsageAttribution(existing.attribution, recordAttribution))
-                } else {
-                    outputByKey[key] = (record.output, recordAttribution)
-                }
+                let entry = Entry(
+                    timestamp: date,
+                    model: record.model,
+                    input: record.input,
+                    output: record.output,
+                    cacheRead: record.cacheRead,
+                    cacheWrite: record.cacheWrite,
+                    cacheWriteOneHour: record.cacheWriteOneHour,
+                    attribution: recordAttribution)
+                entriesByKey[key] = entriesByKey[key].map { $0.mergedMax(with: entry) } ?? entry
             }
         }
-        let kept = outputByKey.values.filter { !excludingSessionIDs.contains($0.attribution?.sessionID ?? "") }
-        return (kept.reduce(0) { $0 + $1.output }, kept.count)
+        let kept = entriesByKey.values.filter { !excludingSessionIDs.contains($0.attribution?.sessionID ?? "") }
+        let eventCount = kept.filter { entry in
+            RawTokenUsage.keepsTokenEvent(
+                inputTokens: entry.input,
+                outputTokens: entry.output,
+                cacheReadTokens: entry.cacheRead,
+                cacheWriteTokens: entry.cacheWrite)
+        }.count
+        return (kept.reduce(0) { $0 + $1.output }, eventCount)
     }
 
     private static func usage(

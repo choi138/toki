@@ -95,7 +95,7 @@ final class ClaudeUsageCacheTests: XCTestCase {
         let projects = root.appendingPathComponent("projects", isDirectory: true)
         let firstProject = projects.appendingPathComponent("-first", isDirectory: true)
         try FileManager.default.createDirectory(at: firstProject, withIntermediateDirectories: true)
-        let now = Date()
+        let now = tokiTestISODate("2026-04-10T12:00:00Z")
         let start = now.addingTimeInterval(-3600)
         try Data(assistantLine(id: "first", at: now.addingTimeInterval(-120), output: 7).utf8)
             .write(to: firstProject.appendingPathComponent("first.jsonl"))

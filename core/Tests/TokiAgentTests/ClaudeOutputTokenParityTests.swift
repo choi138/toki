@@ -19,6 +19,7 @@ final class ClaudeOutputTokenParityTests: XCTestCase {
         try writeLines([
             assistantLine(session: "beta", requestID: "shared", output: 7, at: "2026-04-10T02:00:00Z"),
             assistantLine(session: "beta", requestID: "beta-only", output: 4, at: "2026-04-10T02:00:01Z"),
+            assistantLine(session: "beta", requestID: "empty", input: 0, output: 0, at: "2026-04-10T02:00:02Z"),
         ], to: projects.appendingPathComponent("-beta/beta.jsonl"))
         try writeLines([
             assistantLine(session: "gamma", requestID: "transcript", output: 2, at: "2026-04-10T03:00:00Z"),
@@ -34,19 +35,30 @@ final class ClaudeOutputTokenParityTests: XCTestCase {
 
         let fullUsage = try await reader.readUsage(from: start, to: end)
         let outputTokens = try await reader.readOutputTokens(from: start, to: end)
+        let scan = try await reader.scanSessions(from: start, to: end, maintainsCache: false)
+        let totals = ClaudeCodeReader.outputTokenTotals(
+            fromSessions: scan.sessions,
+            from: start,
+            to: end,
+            attributionHomeDirectory: home,
+            transcriptStreamIDs: scan.transcriptStreamIDs,
+            excludingSessionIDs: scan.completedSessionIDs)
 
         XCTAssertEqual(fullUsage.outputTokens, 18)
         XCTAssertEqual(outputTokens, fullUsage.outputTokens)
+        XCTAssertEqual(fullUsage.tokenEvents.count, 4)
+        XCTAssertEqual(totals.eventCount, fullUsage.tokenEvents.count)
     }
 
     private func assistantLine(
         session: String,
         requestID: String?,
+        input: Int = 1,
         output: Int,
         at timestamp: String) -> [String: Any] {
         var message: [String: Any] = [
             "model": "claude-sonnet-4-6",
-            "usage": ["input_tokens": 1, "output_tokens": output],
+            "usage": ["input_tokens": input, "output_tokens": output],
         ]
         var line: [String: Any] = ["type": "assistant", "timestamp": timestamp, "sessionId": session]
         if let requestID {

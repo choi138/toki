@@ -18,7 +18,7 @@ public extension ClaudeCodeReader {
         result.outputTokens = native.outputTokens
         result += delegated
         try Task.checkCancellation()
-        let eventCount = native.entryCount + delegated.tokenEvents.count
+        let eventCount = native.eventCount + delegated.tokenEvents.count
         guard eventCount <= PiCompatibleReadLimits.default.maximumEventCount else {
             throw PiCompatibleReaderError.tooManyEvents(eventCount)
         }

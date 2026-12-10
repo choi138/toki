@@ -193,7 +193,7 @@ public func checkedTokenTotal(_ counts: Int...) -> Int? {
 
 private let maximumTokenCountPerUsageEvent = 1_000_000_000
 
-private func checkedUsageEventTokenTotal(_ counts: Int...) -> Int? {
+func checkedUsageEventTokenTotal(_ counts: Int...) -> Int? {
     guard counts.allSatisfy({ (0...maximumTokenCountPerUsageEvent).contains($0) }) else {
         return nil
     }
@@ -409,12 +409,12 @@ public struct RawTokenUsage {
         cost: Double = 0,
         costIsKnown: Bool? = nil,
         attribution: UsageAttribution? = nil) -> Bool {
-        guard let totalTokens = checkedUsageEventTokenTotal(
+        guard checkedUsageEventTokenTotal(
             inputTokens,
             outputTokens,
             cacheReadTokens,
             cacheWriteTokens,
-            reasoningTokens) else {
+            reasoningTokens) != nil else {
             return false
         }
         let event = TokenUsageEvent(
@@ -431,7 +431,13 @@ public struct RawTokenUsage {
             cost: cost,
             costIsKnown: costIsKnown,
             attribution: attribution)
-        if totalTokens > 0 || event.cost > 0 {
+        if Self.keepsTokenEvent(
+            inputTokens: inputTokens,
+            outputTokens: outputTokens,
+            cacheReadTokens: cacheReadTokens,
+            cacheWriteTokens: cacheWriteTokens,
+            reasoningTokens: reasoningTokens,
+            cost: event.cost) {
             tokenEvents.append(event)
         }
         return true
