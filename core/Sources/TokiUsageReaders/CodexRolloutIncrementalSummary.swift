@@ -242,7 +242,7 @@ private func codexFileData(_ url: URL, offset: Int, count: Int) -> Data? {
 
     do {
         try handle.seek(toOffset: UInt64(offset))
-        return try handle.read(upToCount: count)
+        return try readChunk(from: handle, upToCount: count)
     } catch {
         return nil
     }

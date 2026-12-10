@@ -68,6 +68,17 @@ enum PiCompatibleReaderError: LocalizedError, Equatable {
     }
 }
 
+/// `FileHandle.read` hands back autoreleased buffers, and a background task drains its pool only when the
+/// task ends, so reading many large logs in one task would keep every chunk alive until the whole read ends.
+func readChunk(from handle: FileHandle, upToCount count: Int) throws -> Data? {
+    #if canImport(ObjectiveC)
+        let chunk = try autoreleasepool { try handle.read(upToCount: count) }
+    #else
+        let chunk = try handle.read(upToCount: count)
+    #endif
+    return chunk
+}
+
 func forEachBoundedJSONLLine(
     at url: URL,
     limits: PiCompatibleReadLimits,
@@ -90,7 +101,7 @@ func forEachBoundedJSONLLine(
         try Task.checkCancellation()
         let chunk: Data
         do {
-            guard let data = try handle.read(upToCount: 64 * 1024),
+            guard let data = try readChunk(from: handle, upToCount: 64 * 1024),
                   !data.isEmpty else {
                 break
             }

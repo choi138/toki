@@ -64,15 +64,15 @@ enum ActivityMonitor {
     /// (tool_use / tool_result entries in JSONL), not just chatting.
     private static func isClaudeCodeActive(since threshold: Date) -> Bool {
         let projectsURL = homeDir().appendingPathComponent(".claude/projects")
-        guard FileManager.default.fileExists(atPath: projectsURL.path),
-              let enumerator = FileManager.default.enumerator(
-                  at: projectsURL,
-                  includingPropertiesForKeys: [.contentModificationDateKey],
-                  options: [.skipsHiddenFiles]) else { return false }
+        var visitedEntryCount = 0
+        guard let transcripts = try? UsageFileTreeIndex.shared.files(
+            in: projectsURL,
+            withExtensions: ["jsonl"],
+            visitedEntryCount: &visitedEntryCount,
+            skipsUnreadableDirectories: true) else { return false }
 
-        for case let url as URL in enumerator {
-            guard url.pathExtension == "jsonl",
-                  let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+        for url in transcripts {
+            guard let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
                   mod >= threshold else { continue }
 
             if hasRecentToolUse(in: url, since: threshold) { return true }

@@ -53,10 +53,13 @@ final class HermesDelegateUsageTests: XCTestCase {
         try fixture.writeClaude("claude/run/claude.out", session: "worker", completed: true)
         try fixture.writeNativeClaude(session: "worker")
         try fixture.writeNativeClaude(session: "unrelated")
-        let usage = try await fixture.reader("Claude Code").readUsage(from: fixture.start, to: fixture.end)
+        let reader = try fixture.reader("Claude Code")
+        let usage = try await reader.readUsage(from: fixture.start, to: fixture.end)
         XCTAssertEqual(usage.totalTokens, 162)
         XCTAssertEqual(usage.tokenEvents.count, 3)
         XCTAssertEqual(usage.tokenEvents.filter { $0.attribution?.sessionID == "worker" }.count, 2)
+        let output = try await reader.readOutputTokens(from: fixture.start, to: fixture.end)
+        XCTAssertEqual(output, usage.outputTokens)
     }
 
     func testNormalCodexCopyIsReplacedAndUnrelatedSessionSurvives() async throws {

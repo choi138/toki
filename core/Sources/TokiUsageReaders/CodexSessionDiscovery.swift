@@ -382,7 +382,7 @@ extension CodexReader {
 
             let chunk: Data
             do {
-                guard let data = try handle.read(upToCount: 64 * 1024),
+                guard let data = try readChunk(from: handle, upToCount: 64 * 1024),
                       !data.isEmpty else {
                     break
                 }
