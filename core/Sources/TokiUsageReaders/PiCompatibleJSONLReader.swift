@@ -72,10 +72,11 @@ enum PiCompatibleReaderError: LocalizedError, Equatable {
 /// task ends, so reading many large logs in one task would keep every chunk alive until the whole read ends.
 func readChunk(from handle: FileHandle, upToCount count: Int) throws -> Data? {
     #if canImport(ObjectiveC)
-        return try autoreleasepool { try handle.read(upToCount: count) }
+        let chunk = try autoreleasepool { try handle.read(upToCount: count) }
     #else
-        return try handle.read(upToCount: count)
+        let chunk = try handle.read(upToCount: count)
     #endif
+    return chunk
 }
 
 func forEachBoundedJSONLLine(
