@@ -57,7 +57,7 @@ enum OpenCodeLegacyReader {
             try Task.checkCancellation()
             let chunk: Data
             do {
-                chunk = try handle.read(upToCount: 64 * 1024) ?? Data()
+                chunk = try readChunk(from: handle, upToCount: 64 * 1024) ?? Data()
             } catch {
                 throw OpenCodeReaderError.unreadableSource
             }

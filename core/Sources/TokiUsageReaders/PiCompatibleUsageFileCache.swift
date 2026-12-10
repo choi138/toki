@@ -261,7 +261,7 @@ private func readLines(
         let requested = min(64 * 1024, remaining)
         let chunk: Data
         do {
-            guard let data = try handle.read(upToCount: requested),
+            guard let data = try readChunk(from: handle, upToCount: requested),
                   !data.isEmpty else {
                 throw PiCompatibleReaderError.unreadableFile(url)
             }

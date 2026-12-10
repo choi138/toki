@@ -71,7 +71,7 @@ func forEachJSONLLineUntilThrowing(
 
     while true {
         try Task.checkCancellation()
-        guard let chunk = try handle.read(upToCount: 64 * 1024),
+        guard let chunk = try readChunk(from: handle, upToCount: 64 * 1024),
               !chunk.isEmpty else {
             break
         }

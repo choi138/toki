@@ -75,7 +75,7 @@ struct OpenClawDatabaseSnapshot {
         let output = try FileHandle(forWritingTo: target)
         defer { try? output.close() }
         var copied: UInt64 = 0
-        while let data = try input.read(upToCount: 64 * 1024), !data.isEmpty {
+        while let data = try readChunk(from: input, upToCount: 64 * 1024), !data.isEmpty {
             try budget.readBytes(data.count)
             copied += UInt64(data.count)
             guard copied <= expectedBytes else { throw OpenClawReadError.sourceChanged }
