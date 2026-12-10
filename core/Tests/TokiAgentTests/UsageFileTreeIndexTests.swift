@@ -2,6 +2,12 @@ import Foundation
 import XCTest
 @testable import TokiUsageReaders
 
+#if os(Linux)
+    import Glibc
+#else
+    import Darwin
+#endif
+
 final class UsageFileTreeIndexTests: XCTestCase {
     func test_matchesFindUsageFilesAcrossTreeChanges() throws {
         let root = try makeTreeRoot()
@@ -71,6 +77,37 @@ final class UsageFileTreeIndexTests: XCTestCase {
 
         XCTAssertEqual(missing, [])
         XCTAssertEqual(created, ["project/one.jsonl"])
+    }
+
+    func test_bestEffortSkipsUnreadableDirectoriesWithoutCachingThem() throws {
+        try XCTSkipIf(geteuid() == 0, "Directory permissions do not restrict root.")
+        let root = try makeTreeRoot()
+        let locked = root.appendingPathComponent("locked", isDirectory: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try writeFile("active/session.jsonl", in: root)
+        try writeFile("locked/hidden.jsonl", in: root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        let index = UsageFileTreeIndex()
+
+        var bestEffortEntryCount = 0
+        let bestEffort = try index.files(
+            in: root,
+            withExtensions: ["jsonl"],
+            visitedEntryCount: &bestEffortEntryCount,
+            skipsUnreadableDirectories: true)
+        var strictEntryCount = 0
+        XCTAssertThrowsError(try index.files(
+            in: root,
+            withExtensions: ["jsonl"],
+            visitedEntryCount: &strictEntryCount))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        let unlocked = try relativePaths(indexFiles(index, in: root), under: root)
+
+        XCTAssertEqual(relativePaths(bestEffort, under: root), ["active/session.jsonl"])
+        XCTAssertEqual(unlocked, ["active/session.jsonl", "locked/hidden.jsonl"])
     }
 
     func test_entryLimitThrowsLikeFindUsageFiles() throws {

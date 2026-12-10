@@ -68,7 +68,8 @@ enum ActivityMonitor {
         guard let transcripts = try? UsageFileTreeIndex.shared.files(
             in: projectsURL,
             withExtensions: ["jsonl"],
-            visitedEntryCount: &visitedEntryCount) else { return false }
+            visitedEntryCount: &visitedEntryCount,
+            skipsUnreadableDirectories: true) else { return false }
 
         for url in transcripts {
             guard let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,

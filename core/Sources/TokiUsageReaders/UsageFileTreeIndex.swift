@@ -33,38 +33,40 @@ public final class UsageFileTreeIndex: @unchecked Sendable {
 
     /// Same filtering, limits, and errors as `findUsageFiles`. Each call returns fresh URLs so
     /// resource values callers read from them are never served from an earlier call's cache.
+    /// `skipsUnreadableDirectories` drops directories that cannot be listed instead of failing,
+    /// for best-effort probes; skipped directories are not cached, so strict callers still fail.
     public func files(
         in directory: URL,
         withExtensions extensions: Set<String>,
         maximumFileCount: Int? = nil,
         maximumEntryCount: Int? = nil,
-        visitedEntryCount: inout Int) throws -> [URL] {
+        visitedEntryCount: inout Int,
+        skipsUnreadableDirectories: Bool = false) throws -> [URL] {
         try Task.checkCancellation()
         let rootPath = directory.resolvingSymlinksInPath().standardizedFileURL.path
         lock.lock()
         defer { lock.unlock() }
 
-        let rootStatus = try directoryStatus(atPath: rootPath)
-        guard let rootStatus else {
+        guard try directoryStatus(atPath: rootPath) != nil else {
             trees[rootPath] = nil
             return []
-        }
-        guard rootStatus.isDirectory else {
-            throw PiCompatibleReaderError.unreadableFile(URL(fileURLWithPath: rootPath))
         }
 
         let previous = trees[rootPath] ?? [:]
         var current: [String: DirectoryListing] = [:]
         var paths: [String] = []
-        var pending = [(path: rootPath, signature: rootStatus.signature)]
-        while let next = pending.popLast() {
+        var pending = [rootPath]
+        while let path = pending.popLast() {
             try Task.checkCancellation()
-            let listing: DirectoryListing = if let cached = previous[next.path], cached.signature == next.signature {
-                cached
-            } else {
-                try list(next.path, signature: next.signature)
+            guard let listing = try directoryListing(
+                at: path,
+                previous: previous,
+                visitedEntryCount: visitedEntryCount,
+                maximumEntryCount: maximumEntryCount,
+                skipsUnreadableDirectories: skipsUnreadableDirectories && path != rootPath) else {
+                continue
             }
-            current[next.path] = listing
+            current[path] = listing
 
             let (nextEntryCount, overflow) = visitedEntryCount.addingReportingOverflow(listing.entryCount)
             if overflow {
@@ -76,12 +78,7 @@ public final class UsageFileTreeIndex: @unchecked Sendable {
             visitedEntryCount = nextEntryCount
 
             paths += listing.filePaths.filter { extensions.contains(($0 as NSString).pathExtension) }
-            for subdirectoryPath in listing.subdirectoryPaths {
-                guard let status = try directoryStatus(atPath: subdirectoryPath), status.isDirectory else {
-                    throw PiCompatibleReaderError.unreadableFile(URL(fileURLWithPath: subdirectoryPath))
-                }
-                pending.append((path: subdirectoryPath, signature: status.signature))
-            }
+            pending += listing.subdirectoryPaths
         }
         trees[rootPath] = current
 
@@ -91,21 +88,61 @@ public final class UsageFileTreeIndex: @unchecked Sendable {
         return paths.map { URL(fileURLWithPath: $0, isDirectory: false) }
     }
 
-    private func list(_ path: String, signature: DirectorySignature) throws -> DirectoryListing {
-        let keys: Set<URLResourceKey> = [.isHiddenKey, .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
-        let entries: [URL]
+    private func directoryListing(
+        at path: String,
+        previous: [String: DirectoryListing],
+        visitedEntryCount: Int,
+        maximumEntryCount: Int?,
+        skipsUnreadableDirectories: Bool) throws -> DirectoryListing? {
         do {
-            entries = try FileManager.default.contentsOfDirectory(
-                at: URL(fileURLWithPath: path, isDirectory: true),
-                includingPropertiesForKeys: Array(keys),
-                options: [])
-        } catch {
-            throw PiCompatibleReaderError.unreadableFile(URL(fileURLWithPath: path))
+            guard let status = try directoryStatus(atPath: path), status.isDirectory else {
+                throw PiCompatibleReaderError.unreadableFile(URL(fileURLWithPath: path))
+            }
+            if let cached = previous[path], cached.signature == status.signature {
+                return cached
+            }
+            return try list(
+                path,
+                signature: status.signature,
+                visitedEntryCount: visitedEntryCount,
+                maximumEntryCount: maximumEntryCount)
+        } catch PiCompatibleReaderError.unreadableFile(_) where skipsUnreadableDirectories {
+            return nil
+        }
+    }
+
+    private func list(
+        _ path: String,
+        signature: DirectorySignature,
+        visitedEntryCount: Int,
+        maximumEntryCount: Int?) throws -> DirectoryListing {
+        let keys: Set<URLResourceKey> = [.isHiddenKey, .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let directoryURL = URL(fileURLWithPath: path, isDirectory: true)
+        var failedURL: URL?
+        guard let enumerator = FileManager.default.enumerator(
+            at: directoryURL,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsSubdirectoryDescendants],
+            errorHandler: { url, _ in
+                failedURL = url
+                return false
+            }) else {
+            throw PiCompatibleReaderError.unreadableFile(directoryURL)
         }
 
+        var entryCount = 0
         var filePaths: [String] = []
         var subdirectoryPaths: [String] = []
-        for url in entries {
+        for case let url as URL in enumerator {
+            try Task.checkCancellation()
+            entryCount += 1
+            let (totalEntryCount, overflow) = visitedEntryCount.addingReportingOverflow(entryCount)
+            if overflow {
+                throw PiCompatibleReaderError.tooManyEntries(Int.max)
+            }
+            if let maximumEntryCount, totalEntryCount > maximumEntryCount {
+                throw PiCompatibleReaderError.tooManyEntries(maximumEntryCount + 1)
+            }
             let values: URLResourceValues
             do {
                 values = try url.resourceValues(forKeys: keys)
@@ -123,9 +160,12 @@ public final class UsageFileTreeIndex: @unchecked Sendable {
                 filePaths.append(url.standardizedFileURL.path)
             }
         }
+        if let failedURL {
+            throw PiCompatibleReaderError.unreadableFile(failedURL.standardizedFileURL)
+        }
         return DirectoryListing(
             signature: signature,
-            entryCount: entries.count,
+            entryCount: entryCount,
             filePaths: filePaths,
             subdirectoryPaths: subdirectoryPaths)
     }
