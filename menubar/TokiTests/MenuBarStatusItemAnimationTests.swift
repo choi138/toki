@@ -145,6 +145,66 @@ final class MenuBarStatusItemAnimationTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
+    @MainActor
+    func test_runnerFramesAndSpeedChangesNeverReplaceButtonImage() throws {
+        let controller = MenuBarStatusItemController()
+        let actionTarget = MenuBarStatusItemAnimationActionTarget()
+        controller.setup(
+            target: actionTarget,
+            action: #selector(MenuBarStatusItemAnimationActionTarget.performAction(_:)))
+        defer {
+            controller.stop()
+            if let statusItem = controller.statusItem {
+                NSStatusBar.system.removeStatusItem(statusItem)
+            }
+        }
+        let staticImage = controller.button?.image
+        controller.applyActivityState(isActive: true, tokenVelocity: 0)
+        let surface = try XCTUnwrap(controller.runnerSurface)
+        let runningImage = try XCTUnwrap(controller.button?.image)
+        let firstFrame = surface.displayedFrame
+
+        surface.advanceFrame()
+        controller.applyActivityState(isActive: true, tokenVelocity: 80)
+
+        XCTAssertTrue(surface.isShowing)
+        XCTAssertEqual(surface.frameIndex, 1)
+        XCTAssertNotNil(surface.displayedFrame)
+        XCTAssertFalse(surface.displayedFrame === firstFrame)
+        XCTAssertTrue(controller.button?.image === runningImage)
+
+        controller.applyActivityState(isActive: false, tokenVelocity: 0)
+
+        XCTAssertFalse(surface.isShowing)
+        XCTAssertTrue(controller.button?.image === staticImage)
+    }
+
+    func test_tintedMenuBarFrameColorsOnlyTemplateAlpha() throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 2,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(NSColor.black.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        let mask = try XCTUnwrap(context.makeImage())
+
+        let tinted = try XCTUnwrap(tintedMenuBarFrame(
+            mask,
+            color: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor))
+        let representation = NSBitmapImageRep(cgImage: tinted)
+        let opaquePixel = try XCTUnwrap(representation.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB))
+        let clearPixel = try XCTUnwrap(representation.colorAt(x: 1, y: 0))
+
+        XCTAssertEqual(opaquePixel.redComponent, 1, accuracy: 0.02)
+        XCTAssertEqual(opaquePixel.greenComponent, 0, accuracy: 0.02)
+        XCTAssertEqual(opaquePixel.alphaComponent, 1, accuracy: 0.02)
+        XCTAssertEqual(clearPixel.alphaComponent, 0, accuracy: 0.02)
+    }
+
     func test_stoppedAnimationRejectsQueuedFrame() {
         var lifecycle = RabbitRunAnimationLifecycle()
         let queuedGeneration = lifecycle.start()

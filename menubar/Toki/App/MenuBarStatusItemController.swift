@@ -53,8 +53,9 @@ final class MenuBarStatusItemController {
     private(set) var statusItem: NSStatusItem?
 
     private var runFrames: [NSImage] = []
+    private var runFrameMasks: [CGImage] = []
+    private(set) var runnerSurface: MenuBarRunnerSurface?
     private var staticIcon: NSImage?
-    private var currentFrame = 0
     private var animationTimer: Timer?
     private var animationLifecycle = RabbitRunAnimationLifecycle()
     private var animationFrameInterval = RabbitRunAnimationSpeed.defaultFrameInterval
@@ -83,6 +84,7 @@ final class MenuBarStatusItemController {
         item.button?.target = target
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         item.button?.toolTip = "Toki"
+        runnerSurface = item.button.map { MenuBarRunnerSurface(button: $0) }
         loadRunFrames()
         observeMenuBarVisibility()
     }
@@ -103,6 +105,9 @@ final class MenuBarStatusItemController {
             statusItem?.length = NSStatusItem.squareLength
         }
         button.toolTip = toolTip ?? "Toki"
+        if isAnimating {
+            runnerSurface?.layout()
+        }
     }
 
     /// Presents a context menu anchored to the status item. The menu is
@@ -125,6 +130,8 @@ final class MenuBarStatusItemController {
     func stop() {
         requestedFrameInterval = nil
         stopAnimation()
+        runnerSurface?.invalidate()
+        runnerSurface = nil
         for observer in visibilityObservers {
             observer.center.removeObserver(observer.token)
         }
@@ -207,10 +214,21 @@ private extension MenuBarStatusItemController {
                       let image = NSImage(contentsOf: url) else { return nil }
                 return preparedMenuBarAnimationFrame(image)
             }
+        runFrameMasks = runFrames.compactMap { frame in
+            var proposedRect = NSRect(origin: .zero, size: frame.size)
+            return frame.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
+        }
     }
 
+    /// Sets the button image once; frames then advance only in the runner layer.
     func startAnimation(frameInterval: TimeInterval) {
-        guard !runFrames.isEmpty else { return }
+        guard let firstFrame = runFrames.first else { return }
+        button?.image = firstFrame
+        runnerSurface?.show(frames: runFrameMasks)
+        scheduleFrameTimer(frameInterval: frameInterval)
+    }
+
+    func scheduleFrameTimer(frameInterval: TimeInterval) {
         animationFrameInterval = frameInterval
         let animationGeneration = animationLifecycle.start()
         let timer = Timer(
@@ -218,10 +236,8 @@ private extension MenuBarStatusItemController {
             repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self,
-                          animationLifecycle.shouldApplyFrame(for: animationGeneration),
-                          let button else { return }
-                    button.image = runFrames[currentFrame % runFrames.count]
-                    currentFrame &+= 1
+                          animationLifecycle.shouldApplyFrame(for: animationGeneration) else { return }
+                    runnerSurface?.advanceFrame()
                 }
             }
         RunLoop.main.add(timer, forMode: .common)
@@ -232,7 +248,7 @@ private extension MenuBarStatusItemController {
         animationTimer?.invalidate()
         animationTimer = nil
         animationLifecycle.stop()
-        currentFrame = 0
+        runnerSurface?.hide()
         button?.image = staticIcon
     }
 
@@ -244,7 +260,7 @@ private extension MenuBarStatusItemController {
 
         animationTimer?.invalidate()
         animationTimer = nil
-        startAnimation(frameInterval: frameInterval)
+        scheduleFrameTimer(frameInterval: frameInterval)
     }
 }
 
