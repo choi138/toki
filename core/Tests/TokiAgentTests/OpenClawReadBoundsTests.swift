@@ -25,9 +25,6 @@ final class OpenClawReadBoundsTests: XCTestCase {
         var records = OpenClawReadLimits()
         records.maximumRecords = 1
         limits.append(records)
-        var line = OpenClawReadLimits()
-        line.maximumRecordBytes = 16
-        limits.append(line)
         var file = OpenClawReadLimits()
         file.maximumFileBytes = 16
         limits.append(file)
@@ -38,6 +35,18 @@ final class OpenClawReadBoundsTests: XCTestCase {
             let reader = OpenClawReader(agentsRoots: [fixture.agents], limits: limit)
             await assertLimit(reader)
         }
+    }
+
+    func test_oversizedJSONLRecordKeepsNeighboringEvents() async throws {
+        let fixture = try OpenClawFixture()
+        defer { fixture.remove() }
+        let large = String(repeating: "x", count: 2048)
+        try fixture.jsonl([OpenClawFixture.event(), large, OpenClawFixture.event(id: "a2")])
+        var limits = OpenClawReadLimits()
+        limits.maximumRecordBytes = 1024
+        let reader = OpenClawReader(agentsRoots: [fixture.agents], limits: limits)
+        let usage = try await reader.readUsage(from: OpenClawFixture.start, to: OpenClawFixture.end)
+        XCTAssertEqual(usage.tokenEvents.count, 2)
     }
 
     func test_sqliteRecordAndSnapshotByteLimitsAreBounded() async throws {

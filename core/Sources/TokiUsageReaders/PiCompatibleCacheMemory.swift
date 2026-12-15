@@ -48,6 +48,7 @@ extension PiCompatibleUsageRecord {
         // Array growth, set buckets and the three fixed-size revision digests need headroom.
         MemoryLayout<Self>.stride * 2 + 512
             + PiCompatibleCacheMemory.keyBytes(deduplicationKey)
+            + PiCompatibleCacheMemory.stringBytes(responseID)
             + PiCompatibleCacheMemory.stringBytes(model)
             + PiCompatibleCacheMemory.stringBytes(provider)
             + PiCompatibleCacheMemory.stringBytes(agentName)

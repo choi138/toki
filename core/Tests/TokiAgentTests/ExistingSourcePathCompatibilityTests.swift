@@ -395,18 +395,13 @@ extension ExistingSourcePathCompatibilityTests {
     }
 
     func test_geminiJSONLLineBudgetAndCancellationAreEnforced() async throws {
+        let large = String(repeating: "x", count: PiCompatibleReadLimits.default.maximumLineBytes + 1)
         try write(
-            String(repeating: "x", count: PiCompatibleReadLimits.default.maximumLineBytes + 1),
+            large + "\n" + geminiFixture(input: 10, output: 1),
             to: "custom-gemini/tmp/project/chats/session.jsonl")
         let reader = try reader("Gemini CLI", environment: environment)
-        do {
-            _ = try await reader.readUsage(from: start, to: end)
-            XCTFail("Oversized JSONL record must fail before decoding")
-        } catch {
-            guard case PiCompatibleReaderError.lineTooLong = error else {
-                return XCTFail("Unexpected error: \(type(of: error))")
-            }
-        }
+        let usage = try await reader.readUsage(from: start, to: end)
+        XCTAssertEqual(usage.tokenEvents.count, 1)
         let startDate = start
         let endDate = end
         let task = Task {

@@ -408,27 +408,29 @@ extension SenpiReaderTests {
         XCTAssertEqual(usage.tokenEvents.first?.totalTokens, 1_000_000_001)
     }
 
-    func test_readerRejectsJSONLLineBeyondConfiguredBound() async throws {
+    func test_readerSkipsOversizedLinesOnInitialAndAppendedReads() async throws {
         let fixture = try SenpiReaderFixture()
         defer { fixture.remove() }
         let file = fixture.root.appendingPathComponent("oversized.jsonl")
-        try Data((String(repeating: "x", count: 256) + "\n").utf8).write(to: file)
-        let reader = SenpiReader(
-            sessionRootsOverride: [fixture.root],
-            readLimits: PiCompatibleReadLimits(
-                maximumFileCount: 10,
-                maximumFileBytes: 1024,
-                maximumLineBytes: 128,
-                maximumEventCount: 10))
+        let large = String(repeating: "x", count: PiCompatibleReadLimits.default.maximumLineBytes + 150_000)
+        let first = assistantLine(
+            id: "first", timestamp: "2026-08-20T12:00:00Z", model: "gpt-5", input: 10, output: 2)
+        try Data("\(sessionLine())\n\(large)\n\(first)\n".utf8).write(to: file)
+        let reader = SenpiReader(sessionRootsOverride: [fixture.root])
+        let start = date("2026-08-20T00:00:00Z")
+        let end = date("2026-08-21T00:00:00Z")
+        let initial = try await reader.readUsage(from: start, to: end)
+        XCTAssertEqual(initial.totalTokens, 12)
 
-        do {
-            _ = try await reader.readUsage(
-                from: date("2026-08-20T00:00:00Z"),
-                to: date("2026-08-21T00:00:00Z"))
-            XCTFail("Expected an oversized-line error")
-        } catch let error as PiCompatibleReaderError {
-            XCTAssertEqual(error, .lineTooLong(file))
-        }
+        let second = assistantLine(
+            id: "second", timestamp: "2026-08-20T12:01:00Z", model: "gpt-5", input: 3, output: 1)
+        let writer = try FileHandle(forWritingTo: file)
+        defer { try? writer.close() }
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data("\(large)\n\(second)\n\(large)".utf8))
+        let updated = try await reader.readUsage(from: start, to: end)
+        XCTAssertEqual(updated.totalTokens, 16)
+        XCTAssertEqual(updated.tokenEvents.count, 2)
     }
 
     func test_readerReportsInvalidUTF8InsteadOfReturningEmptyUsage() async throws {

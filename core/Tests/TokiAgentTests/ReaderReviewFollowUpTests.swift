@@ -163,7 +163,7 @@ final class ReaderReviewFollowUpTests: XCTestCase {
         }
     }
 
-    func test_factoryDroidRejectsOversizedLinesAndExcessEvents() async throws {
+    func test_factoryDroidSkipsOversizedLinesAndRejectsExcessEvents() async throws {
         let root = try temporaryDirectory("droid-limits")
         defer { try? FileManager.default.removeItem(at: root) }
         let settings = root.appendingPathComponent("session.settings.json")
@@ -172,12 +172,10 @@ final class ReaderReviewFollowUpTests: XCTestCase {
         try Data(String(repeating: "x", count: 65).utf8).write(to: transcript)
         let range = (date("2026-08-20T00:00:00Z"), date("2026-08-21T00:00:00Z"))
 
-        await XCTAssertThrowsReaderError(
-            .lineTooLong(transcript.resolvingSymlinksInPath().standardizedFileURL)) {
-                _ = try await FactoryDroidReader(
-                    sessionsURLOverride: root,
-                    readLimits: limits(lineBytes: 64)).readUsage(from: range.0, to: range.1)
-            }
+        let usage = try await FactoryDroidReader(
+            sessionsURLOverride: root,
+            readLimits: limits(lineBytes: 64)).readUsage(from: range.0, to: range.1)
+        XCTAssertEqual(usage.totalTokens, 0)
 
         let event = #"{"type":"message","timestamp":"2026-08-20T12:00:00Z","#
             + #""message":{"role":"assistant"}}"#

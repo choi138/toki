@@ -24,6 +24,12 @@ public struct SenpiReader: TokenReader {
     }
 
     public func readUsage(from startDate: Date, to endDate: Date) async throws -> RawTokenUsage {
+        try await readUsage(from: startDate, to: endDate, excludingResponses: { [] })
+    }
+
+    func readUsage(
+        from startDate: Date, to endDate: Date,
+        excludingResponses: () async throws -> Set<String>) async throws -> RawTokenUsage {
         let roots = sessionRootsOverride
             ?? LocalUsageReaderPaths().senpiSessionDirectories
         let files = try Set(roots.flatMap { root in
@@ -57,8 +63,11 @@ public struct SenpiReader: TokenReader {
                     .map { $0.merged(with: record) } ?? record
             }
         }
+        let excluded = try await excludingResponses()
+        try Task.checkCancellation()
         return Self.usage(
             from: recordsByKey.values,
+            excludingResponses: excluded,
             from: startDate,
             to: endDate)
     }
@@ -80,6 +89,7 @@ public struct SenpiReader: TokenReader {
 
     private static func usage(
         from records: some Sequence<PiCompatibleUsageRecord>,
+        excludingResponses: Set<String> = [],
         from startDate: Date,
         to endDate: Date) -> RawTokenUsage {
         var recordsByKey: [PiCompatibleDeduplicationKey: PiCompatibleUsageRecord] = [:]
@@ -93,6 +103,7 @@ public struct SenpiReader: TokenReader {
         var activityEvents: [ActivityTimeEvent<String>] = []
         for record in uniqueRecords.sorted(by: recordSort)
             where record.timestamp >= startDate && record.timestamp < endDate {
+            if let id = record.responseID, excludingResponses.contains(id) { continue }
             result.inputTokens += record.inputTokens
             result.outputTokens += record.outputTokens
             result.cacheReadTokens += record.cacheReadTokens

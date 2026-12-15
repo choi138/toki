@@ -182,22 +182,22 @@ struct AgentSnapshotBuilder: AgentSnapshotBuilding {
 
 private extension AgentSnapshotBuilder {
     private func readUsages(from startDate: Date, to endDate: Date) async throws -> [AgentReaderUsage] {
-        try await withThrowingTaskGroup(of: AgentReaderUsage.self) { group in
-            for (index, descriptor) in readerDescriptors.enumerated() {
+        let readers = LocalUsageReaderRegistry.readersForBatch(readerDescriptors.map(\.reader))
+        return try await withThrowingTaskGroup(of: AgentReaderUsage.self) { group in
+            for (index, reader) in readers.enumerated() {
                 group.addTask {
                     do {
-                        let usage = try await descriptor.reader.readUsage(from: startDate, to: endDate)
-                        return AgentReaderUsage(index: index, name: descriptor.name, usage: usage)
+                        let usage = try await reader.readUsage(from: startDate, to: endDate)
+                        return AgentReaderUsage(index: index, name: reader.name, usage: usage)
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
                         throw AgentSnapshotBuilderError.readerFailed(
-                            descriptor.name,
+                            reader.name,
                             detail: AgentReaderFailureDetail.describe(error))
                     }
                 }
             }
-
             var results: [AgentReaderUsage] = []
             for try await result in group {
                 results.append(result)

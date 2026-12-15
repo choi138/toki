@@ -232,6 +232,7 @@ private extension PiCompatibleSessionParser {
         return PiCompatibleUsageRecord(
             deduplicationKey: deduplicationKey,
             mergeAliases: mergeAliases,
+            responseID: source == .senpi ? responseID : nil,
             mergePolicy: source.mergePolicy,
             timestamp: timestamp,
             model: model,

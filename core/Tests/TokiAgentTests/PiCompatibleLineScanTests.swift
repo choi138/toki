@@ -51,16 +51,11 @@ final class PiCompatibleLineScanTests: XCTestCase {
         XCTAssertEqual(result.map(\.index), Array(0..<5000))
     }
 
-    func test_lineOverLimitThrowsWithOrWithoutNewline() throws {
+    func test_oversizedLinesPreserveIndexesAndDiscardUnterminatedTail() throws {
         let tooLong = String(repeating: "x", count: limits.maximumLineBytes + 1)
-        for content in ["ok\n" + tooLong + "\n", "ok\n" + tooLong] {
-            try write(content)
-            XCTAssertThrowsError(try collect()) { error in
-                guard case PiCompatibleReaderError.lineTooLong = error else {
-                    return XCTFail("unexpected \(error)")
-                }
-            }
-        }
+        let spanning = tooLong + String(repeating: "z", count: 150_000)
+        try write(["ok", tooLong, spanning, "after", spanning].joined(separator: "\n"))
+        XCTAssertEqual(try collect(), [Line(text: "ok", index: 0), Line(text: "after", index: 3)])
     }
 
     func test_lineAtExactLimitIsAccepted() throws {

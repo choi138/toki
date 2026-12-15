@@ -106,7 +106,7 @@ enum OpenClawTranscriptIO {
             throw error
         } catch let error as PiCompatibleReaderError {
             switch error {
-            case .fileTooLarge, .lineTooLong, .tooManyFiles, .tooManyEvents, .tooManyEntries:
+            case .fileTooLarge, .tooManyFiles, .tooManyEvents, .tooManyEntries:
                 throw OpenClawReadError.limitExceeded
             default: throw OpenClawReadError.unreadableSource
             }
