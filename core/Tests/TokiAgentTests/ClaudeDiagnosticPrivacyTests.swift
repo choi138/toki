@@ -71,17 +71,26 @@ final class ClaudeDiagnosticPrivacyTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.file), bytes)
     }
 
-    func test_oversizedRecordFailsWithoutExposingSessionFilename() async throws {
+    func test_oversizedRecordsPreserveOtherRowsAndSessions() async throws {
         let fixture = try ClaudeDiagnosticFixture()
         defer { fixture.remove() }
-        let bytes = Data(repeating: 0x78, count: PiCompatibleReadLimits.default.maximumLineBytes + 1)
+        let row = ClaudeDiagnosticFixture.validRow
+        let limit = PiCompatibleReadLimits.default.maximumLineBytes
+        let large = String(repeating: "x", count: limit + 150_000)
+        let bytes = Data([
+            row, large, String(repeating: "y", count: limit + 1),
+            row.replacingOccurrences(of: "fixture", with: "second"), large,
+        ].joined(separator: "\n").utf8)
         try fixture.write(bytes)
-        do {
-            _ = try await fixture.read()
-            XCTFail("An oversized record must fail")
-        } catch {
-            assertPrivateDiagnostic(error, fixture: fixture, containing: "oversized record")
-        }
+        let other = row.replacingOccurrences(of: "fixture", with: "third")
+            .replacingOccurrences(of: "claude-sonnet-4-20250514", with: "claude-opus-5")
+        try Data(other.utf8).write(to: fixture.project.appendingPathComponent("other.jsonl"))
+
+        let records = try ClaudeCodeReader.parseUsageRecords(at: fixture.file)
+        XCTAssertEqual(records.map(\.lineIndex), [0, 3])
+        let usage = try await fixture.read()
+        XCTAssertEqual(usage.totalTokens, 45)
+        XCTAssertEqual(usage.tokenEvents.count, 3)
         XCTAssertEqual(try Data(contentsOf: fixture.file), bytes)
     }
 

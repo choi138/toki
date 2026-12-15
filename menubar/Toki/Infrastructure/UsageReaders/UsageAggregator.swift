@@ -160,6 +160,7 @@ private extension UsageAggregator {
             return TokenTotalAggregationResult(totalTokens: 0, readerStatuses: [])
         }
 
+        let readers = LocalUsageReaderRegistry.readersForBatch(readers, enabled: request.enabledReaderNames)
         var results: [ReaderTotalFetchResult] = readers.enumerated().compactMap { index, reader in
             guard request.enabledReaderNames[reader.name] == false else { return nil }
             return ReaderTotalFetchResult(
@@ -214,6 +215,7 @@ private extension UsageAggregator {
     func fetchOutputTokens(for request: UsageAggregationRequest, scope: UsageScope) async -> Int {
         guard !Task.isCancelled else { return 0 }
 
+        let readers = LocalUsageReaderRegistry.readersForBatch(readers, enabled: request.enabledReaderNames)
         var outputTokens = 0
         await withTaskGroup(of: Int.self) { group in
             for reader in readers {
@@ -248,6 +250,7 @@ private extension UsageAggregator {
     func fetchRange(for request: UsageAggregationRequest) async -> UsageFetchSummary {
         guard !Task.isCancelled else { return UsageFetchSummary() }
 
+        let readers = LocalUsageReaderRegistry.readersForBatch(readers, enabled: request.enabledReaderNames)
         var results: [ReaderFetchResult] = readers.enumerated().compactMap { index, reader in
             guard request.enabledReaderNames[reader.name] == false else { return nil }
             return emptyReaderFetchResult(

@@ -39,7 +39,18 @@ func forEachJSONLLineThrowing(
     at url: URL,
     limits: PiCompatibleReadLimits? = nil,
     _ body: (String, Int) throws -> Void) throws {
-    try forEachJSONLLineUntilThrowing(at: url, limits: limits) { line, index in
+    if let limits {
+        var lineIndex = 0
+        try forEachBoundedJSONLRecord(at: url, limits: limits) { data, _ in
+            try Task.checkCancellation()
+            if let line = jsonlLineString(from: data) {
+                try body(line, lineIndex)
+                lineIndex += 1
+            }
+        }
+        return
+    }
+    try forEachJSONLLineUntilThrowing(at: url) { line, index in
         try body(line, index)
         return true
     }
@@ -51,22 +62,12 @@ func forEachJSONLLineUntil(at url: URL, _ body: (String, Int) -> Bool) {
 
 func forEachJSONLLineUntilThrowing(
     at url: URL,
-    limits: PiCompatibleReadLimits? = nil,
     _ body: (String, Int) throws -> Bool) throws {
     try Task.checkCancellation()
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
-    if let limits {
-        let fileSize = try handle.seekToEnd()
-        guard fileSize <= UInt64(limits.maximumFileBytes) else {
-            throw PiCompatibleReaderError.fileTooLarge(url)
-        }
-        try handle.seek(toOffset: 0)
-    }
-
     var lineIndex = 0
     var pending = Data()
-    var consumedBytes = 0
     var newlineSearchOffset = 0
 
     while true {
@@ -76,24 +77,11 @@ func forEachJSONLLineUntilThrowing(
             break
         }
 
-        if let limits {
-            let (nextConsumedBytes, overflow) = consumedBytes.addingReportingOverflow(chunk.count)
-            guard !overflow, nextConsumedBytes <= limits.maximumFileBytes else {
-                throw PiCompatibleReaderError.fileTooLarge(url)
-            }
-            consumedBytes = nextConsumedBytes
-        }
-
         pending.append(chunk)
         var lineStartIndex = pending.startIndex
         var newlineSearchIndex = pending.index(pending.startIndex, offsetBy: newlineSearchOffset)
         while let newlineIndex = pending[newlineSearchIndex...].firstIndex(of: 0x0A) {
             try Task.checkCancellation()
-            if let maximumLineBytes = limits?.maximumLineBytes,
-               pending.distance(from: lineStartIndex, to: newlineIndex) > maximumLineBytes {
-                throw PiCompatibleReaderError.lineTooLong(url)
-            }
-
             let lineData = pending.subdata(in: lineStartIndex..<newlineIndex)
             lineStartIndex = pending.index(after: newlineIndex)
             newlineSearchIndex = lineStartIndex
@@ -106,18 +94,9 @@ func forEachJSONLLineUntilThrowing(
             pending.removeSubrange(pending.startIndex..<lineStartIndex)
         }
         newlineSearchOffset = pending.count
-        if let maximumLineBytes = limits?.maximumLineBytes,
-           pending.count > maximumLineBytes {
-            throw PiCompatibleReaderError.lineTooLong(url)
-        }
     }
 
     try Task.checkCancellation()
-    if let limits {
-        guard try handle.seekToEnd() <= UInt64(limits.maximumFileBytes) else {
-            throw PiCompatibleReaderError.fileTooLarge(url)
-        }
-    }
     if let line = jsonlLineString(from: pending) {
         _ = try body(line, lineIndex)
     }

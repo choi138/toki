@@ -37,12 +37,15 @@ public struct ClaudeCodeReader: TokenReader {
         try await readUsage(from: startDate, to: endDate, maintainsCache: true)
     }
 
-    func readUsage(from startDate: Date, to endDate: Date, maintainsCache: Bool) async throws -> RawTokenUsage {
+    func readUsage(
+        from startDate: Date, to endDate: Date, maintainsCache: Bool,
+        onResponse: (String) -> Void = { _ in }) async throws -> RawTokenUsage {
         let scan = try await scanSessions(from: startDate, to: endDate, maintainsCache: maintainsCache)
         var result = Self.usage(
             fromSessions: scan.sessions, from: startDate, to: endDate,
             source: name, attributionHomeDirectory: attributionHomeDirectory,
-            transcriptStreamIDs: scan.transcriptStreamIDs, excludingSessionIDs: scan.completedSessionIDs)
+            transcriptStreamIDs: scan.transcriptStreamIDs, excludingSessionIDs: scan.completedSessionIDs,
+            onResponse: onResponse)
         result += scan.delegatedUsage(from: startDate, to: endDate)
         try Task.checkCancellation()
         guard result.tokenEvents.count <= PiCompatibleReadLimits.default.maximumEventCount else {
@@ -111,21 +114,6 @@ public struct ClaudeCodeReader: TokenReader {
     }
 }
 
-struct ClaudeSessionScan {
-    let delegated: HermesDelegateUsage?
-    var sessions: [(streamID: String, records: [ClaudeCachedUsageRecord])] = []
-    var transcriptStreamIDs = Set<String>()
-    var nativeSessionIDs = Set<String>()
-
-    var completedSessionIDs: Set<String> {
-        delegated?.completedSessionIDs ?? []
-    }
-
-    func delegatedUsage(from startDate: Date, to endDate: Date) -> RawTokenUsage {
-        delegated?.usage(from: startDate, to: endDate, nativeSessionIDs: nativeSessionIDs) ?? RawTokenUsage()
-    }
-}
-
 extension ClaudeCodeReader {
     static func usage(
         fromJSONLLines lines: [String],
@@ -177,6 +165,7 @@ extension ClaudeCodeReader {
                 ?? "\(streamID)#\(record.lineIndex)"
 
             let entry = Entry(
+                messageID: record.messageID,
                 timestamp: date,
                 model: record.model,
                 input: record.input,
@@ -217,7 +206,8 @@ extension ClaudeCodeReader {
         source: String,
         attributionHomeDirectory: URL,
         transcriptStreamIDs: Set<String> = [],
-        excludingSessionIDs: Set<String> = []) -> RawTokenUsage {
+        excludingSessionIDs: Set<String> = [],
+        onResponse: (String) -> Void = { _ in }) -> RawTokenUsage {
         var dedup: [String: Entry] = [:]
         var activityByKey: [String: ActivitySeries] = [:]
 
@@ -233,8 +223,12 @@ extension ClaudeCodeReader {
                 inferProjectFromStream: !transcriptStreamIDs.contains(session.streamID))
         }
 
+        let kept = dedup.filter { !excludingSessionIDs.contains($0.value.attribution?.sessionID ?? "") }
+        for entry in kept.values {
+            entry.reportResponse(to: onResponse)
+        }
         return usage(
-            fromDedupedEntries: dedup.filter { !excludingSessionIDs.contains($0.value.attribution?.sessionID ?? "") },
+            fromDedupedEntries: kept,
             activityEvents: activityByKey.values.flatMap(\.events),
             source: source,
             clippingEndDate: endDate)
@@ -248,7 +242,8 @@ extension ClaudeCodeReader {
         to endDate: Date,
         attributionHomeDirectory: URL,
         transcriptStreamIDs: Set<String>,
-        excludingSessionIDs: Set<String>) -> (outputTokens: Int, eventCount: Int) {
+        excludingSessionIDs: Set<String>,
+        onResponse: (String) -> Void = { _ in }) -> (outputTokens: Int, eventCount: Int) {
         var entriesByKey: [String: Entry] = [:]
         for session in sessions {
             let inferProjectFromStream = !transcriptStreamIDs.contains(session.streamID)
@@ -262,6 +257,7 @@ extension ClaudeCodeReader {
                     homeDirectory: attributionHomeDirectory,
                     inferProjectFromStream: inferProjectFromStream)
                 let entry = Entry(
+                    messageID: record.messageID,
                     timestamp: date,
                     model: record.model,
                     input: record.input,
@@ -274,13 +270,7 @@ extension ClaudeCodeReader {
             }
         }
         let kept = entriesByKey.values.filter { !excludingSessionIDs.contains($0.attribution?.sessionID ?? "") }
-        let eventCount = kept.filter { entry in
-            RawTokenUsage.keepsTokenEvent(
-                inputTokens: entry.input,
-                outputTokens: entry.output,
-                cacheReadTokens: entry.cacheRead,
-                cacheWriteTokens: entry.cacheWrite)
-        }.count
+        let eventCount = kept.filter { $0.reportResponse(to: onResponse) }.count
         return (kept.reduce(0) { $0 + $1.output }, eventCount)
     }
 
@@ -433,8 +423,6 @@ private struct ClaudeReadDiagnostic: LocalizedError {
             description = "Claude Code source could not be read."
         case .fileTooLarge:
             description = "Claude Code source exceeds the supported size."
-        case .lineTooLong:
-            description = "Claude Code source contains an oversized record."
         case let .invalidUTF8(_, line):
             description = "Claude Code source contains invalid UTF-8 at line \(line + 1)."
         case .tooManyFiles, .tooManyEvents, .tooManyEntries:
@@ -445,13 +433,24 @@ private struct ClaudeReadDiagnostic: LocalizedError {
 }
 
 private struct Entry {
+    let messageID: String?
     let timestamp: Date
     let model: String?
     let input, output, cacheRead, cacheWrite, cacheWriteOneHour: Int
     let attribution: UsageAttribution?
 
+    @discardableResult
+    func reportResponse(to collect: (String) -> Void) -> Bool {
+        guard RawTokenUsage.keepsTokenEvent(
+            inputTokens: input, outputTokens: output,
+            cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite) else { return false }
+        if let id = messageID?.trimmedNonEmpty { collect(id) }
+        return true
+    }
+
     func mergedMax(with other: Entry) -> Entry {
         Entry(
+            messageID: messageID ?? other.messageID,
             timestamp: max(timestamp, other.timestamp),
             model: model ?? other.model,
             input: max(input, other.input),

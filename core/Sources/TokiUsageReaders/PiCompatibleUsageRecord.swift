@@ -28,6 +28,7 @@ enum PiCompatibleMergeAlias: Hashable {
 struct PiCompatibleUsageRecord {
     let deduplicationKey: PiCompatibleDeduplicationKey
     let mergeAliases: Set<PiCompatibleMergeAlias>
+    let responseID: String?
     let mergePolicy: PiCompatibleMergePolicy
     let timestamp: Date
     let model: String
@@ -51,6 +52,7 @@ struct PiCompatibleUsageRecord {
     init(
         deduplicationKey: PiCompatibleDeduplicationKey,
         mergeAliases: Set<PiCompatibleMergeAlias> = [],
+        responseID: String? = nil,
         mergePolicy: PiCompatibleMergePolicy = .deterministic,
         timestamp: Date,
         model: String,
@@ -84,6 +86,7 @@ struct PiCompatibleUsageRecord {
         self.init(
             deduplicationKey: deduplicationKey,
             mergeAliases: mergeAliases,
+            responseID: responseID,
             mergePolicy: mergePolicy,
             timestamp: timestamp,
             model: model,
@@ -108,6 +111,7 @@ struct PiCompatibleUsageRecord {
     private init(
         deduplicationKey: PiCompatibleDeduplicationKey,
         mergeAliases: Set<PiCompatibleMergeAlias>,
+        responseID: String?,
         mergePolicy: PiCompatibleMergePolicy,
         timestamp: Date,
         model: String,
@@ -129,6 +133,7 @@ struct PiCompatibleUsageRecord {
         costRevisionIdentity: PiCompatibleRevisionIdentity) {
         self.deduplicationKey = deduplicationKey
         self.mergeAliases = mergeAliases
+        self.responseID = responseID
         self.mergePolicy = mergePolicy
         self.timestamp = timestamp
         self.model = model
@@ -170,6 +175,7 @@ extension PiCompatibleUsageRecord {
                 ? deduplicationKey
                 : other.deduplicationKey,
             mergeAliases: retainingAliases ? mergeAliases.union(other.mergeAliases) : [],
+            responseID: preferred.responseID,
             mergePolicy: .deterministic,
             timestamp: preferred.timestamp,
             model: preferred.model,
@@ -202,6 +208,7 @@ extension PiCompatibleUsageRecord {
         return PiCompatibleUsageRecord(
             deduplicationKey: deduplicationKey,
             mergeAliases: retainingAliases ? mergeAliases.union(other.mergeAliases) : [],
+            responseID: preferred.responseID ?? fallback.responseID,
             mergePolicy: .legacy,
             timestamp: preferred.timestamp,
             model: preferred.model,
@@ -227,6 +234,7 @@ extension PiCompatibleUsageRecord {
         PiCompatibleUsageRecord(
             deduplicationKey: deduplicationKey,
             mergeAliases: aliases,
+            responseID: responseID,
             mergePolicy: mergePolicy,
             timestamp: timestamp,
             model: model,

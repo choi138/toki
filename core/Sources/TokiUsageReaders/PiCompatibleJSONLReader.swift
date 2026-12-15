@@ -42,7 +42,6 @@ struct PiCompatibleReadLimits: Equatable {
 enum PiCompatibleReaderError: LocalizedError, Equatable {
     case tooManyFiles(Int)
     case fileTooLarge(URL)
-    case lineTooLong(URL)
     case invalidUTF8(URL, line: Int)
     case unreadableFile(URL)
     case tooManyEvents(Int)
@@ -54,8 +53,6 @@ enum PiCompatibleReaderError: LocalizedError, Equatable {
             "The session source contains too many files (\(count))."
         case let .fileTooLarge(url):
             "The session file \(url.lastPathComponent) exceeds the supported size."
-        case let .lineTooLong(url):
-            "The session file \(url.lastPathComponent) contains an oversized record."
         case let .invalidUTF8(url, line):
             "The session file \(url.lastPathComponent) contains invalid UTF-8 at line \(line + 1)."
         case let .unreadableFile(url):
@@ -83,6 +80,16 @@ func forEachBoundedJSONLLine(
     at url: URL,
     limits: PiCompatibleReadLimits,
     _ body: (String, Int) throws -> Void) throws {
+    try forEachBoundedJSONLRecord(at: url, limits: limits) { data, index in
+        try consumeJSONLLine(data, at: url, lineIndex: index, body)
+    }
+}
+
+func forEachBoundedJSONLRecord(
+    at url: URL,
+    limits: PiCompatibleReadLimits,
+    _ body: (Data, Int) throws -> Void) throws {
+    try Task.checkCancellation()
     let handle: FileHandle
     do {
         handle = try FileHandle(forReadingFrom: url)
@@ -92,9 +99,7 @@ func forEachBoundedJSONLLine(
     defer { try? handle.close() }
     try validateFileSizeAndRewind(handle, at: url, limits: limits)
 
-    var lineIndex = 0
-    var pending = Data()
-    var newlineSearchOffset = 0
+    var scanner = UsageLineScanner(maximumBytes: limits.maximumLineBytes)
     var consumedBytes = 0
 
     while true {
@@ -115,30 +120,7 @@ func forEachBoundedJSONLLine(
             throw PiCompatibleReaderError.fileTooLarge(url)
         }
         consumedBytes = nextConsumedBytes
-        pending.append(chunk)
-        var lineStartIndex = pending.startIndex
-        var newlineSearchIndex = pending.index(pending.startIndex, offsetBy: newlineSearchOffset)
-        while let newlineIndex = pending[newlineSearchIndex...].firstIndex(of: 0x0A) {
-            guard pending.distance(from: lineStartIndex, to: newlineIndex)
-                <= limits.maximumLineBytes else {
-                throw PiCompatibleReaderError.lineTooLong(url)
-            }
-            let lineData = pending.subdata(in: lineStartIndex..<newlineIndex)
-            lineStartIndex = pending.index(after: newlineIndex)
-            newlineSearchIndex = lineStartIndex
-            try consumeJSONLLine(
-                lineData,
-                at: url,
-                lineIndex: lineIndex,
-                limits: limits,
-                body)
-            lineIndex += 1
-        }
-        pending.removeSubrange(pending.startIndex..<lineStartIndex)
-        newlineSearchOffset = pending.count
-        guard pending.count <= limits.maximumLineBytes else {
-            throw PiCompatibleReaderError.lineTooLong(url)
-        }
+        try scanner.append(chunk, body)
     }
 
     do {
@@ -151,13 +133,53 @@ func forEachBoundedJSONLLine(
         throw PiCompatibleReaderError.unreadableFile(url)
     }
 
-    if !pending.isEmpty {
-        try consumeJSONLLine(
-            pending,
-            at: url,
-            lineIndex: lineIndex,
-            limits: limits,
-            body)
+    try Task.checkCancellation()
+    try scanner.finish(body)
+}
+
+/// A tool result can span many chunks. Discard its remaining bytes through the newline
+/// while keeping physical line numbers stable for diagnostics and id-less usage records.
+struct UsageLineScanner {
+    let maximumBytes: Int
+    private(set) var nextLineIndex: Int
+    private var pending = Data()
+    private var discarding = false
+
+    init(maximumBytes: Int, initialLineIndex: Int = 0) {
+        self.maximumBytes = maximumBytes
+        nextLineIndex = initialLineIndex
+    }
+
+    mutating func append(_ chunk: Data, _ body: (Data, Int) throws -> Void) throws {
+        var start = chunk.startIndex
+        while start < chunk.endIndex {
+            let end = chunk[start...].firstIndex(of: 0x0A) ?? chunk.endIndex
+            if !discarding, start < end {
+                // A final CR may be followed by LF in the next chunk. Further content
+                // counts that CR against the limit via pending.count.
+                let contentBytes = end - start - (chunk[end - 1] == 0x0D ? 1 : 0)
+                if contentBytes > maximumBytes - pending.count {
+                    pending.removeAll(keepingCapacity: true)
+                    discarding = true
+                } else {
+                    pending.append(chunk[start..<end])
+                }
+            }
+            guard end < chunk.endIndex else { return }
+            try finishLine(body)
+            start = chunk.index(after: end)
+        }
+    }
+
+    mutating func finish(_ body: (Data, Int) throws -> Void) throws {
+        if discarding || !pending.isEmpty { try finishLine(body) }
+    }
+
+    private mutating func finishLine(_ body: (Data, Int) throws -> Void) throws {
+        if !discarding { try body(pending, nextLineIndex) }
+        nextLineIndex += 1
+        pending.removeAll(keepingCapacity: true)
+        discarding = false
     }
 }
 
@@ -178,18 +200,14 @@ private func validateFileSizeAndRewind(
 }
 
 /// Validates and trims a bounded UTF-8 line, then releases transient JSON objects after its callback.
-private func consumeJSONLLine(
+func consumeJSONLLine(
     _ rawData: Data,
     at url: URL,
     lineIndex: Int,
-    limits: PiCompatibleReadLimits,
     _ body: (String, Int) throws -> Void) throws {
     var data = rawData
     if data.last == 0x0D {
         data.removeLast()
-    }
-    guard data.count <= limits.maximumLineBytes else {
-        throw PiCompatibleReaderError.lineTooLong(url)
     }
     guard !data.isEmpty else { return }
     guard let line = String(data: data, encoding: .utf8) else {

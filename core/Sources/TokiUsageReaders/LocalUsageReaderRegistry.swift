@@ -75,7 +75,8 @@ public enum LocalUsageReaderRegistry {
                 sourceLocations: paths.senpiSessionDirectories.map {
                     .directory($0, extensions: ["jsonl"])
                 },
-                sourceSignatureStrategy: .allFiles),
+                sourceSignatureStrategy: .allFiles,
+                collectorRevision: 1),
         ] + piFamilyDescriptors(paths: paths) + additionalDescriptors(
             paths: paths,
             environment: environment,

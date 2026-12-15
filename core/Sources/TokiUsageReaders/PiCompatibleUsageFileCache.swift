@@ -251,9 +251,7 @@ private func readLines(
     }
     defer { try? handle.close() }
 
-    var pending = Data()
-    var newlineSearchOffset = 0
-    var lineIndex = initialLineIndex
+    var scanner = UsageLineScanner(maximumBytes: limits.maximumLineBytes, initialLineIndex: initialLineIndex)
     var remaining = endOffset - startOffset
     var lastByte: UInt8?
     while remaining > 0 {
@@ -273,71 +271,17 @@ private func readLines(
         }
         remaining -= chunk.count
         lastByte = chunk.last
-        pending.append(chunk)
-
-        var lineStartIndex = pending.startIndex
-        var newlineSearchIndex = pending.index(pending.startIndex, offsetBy: newlineSearchOffset)
-        while let newlineIndex = pending[newlineSearchIndex...].firstIndex(of: 0x0A) {
-            let lineData = pending.subdata(in: lineStartIndex..<newlineIndex)
-            lineStartIndex = pending.index(after: newlineIndex)
-            newlineSearchIndex = lineStartIndex
-            try consumeCachedLine(
-                lineData,
-                at: url,
-                lineIndex: lineIndex,
-                limits: limits,
-                body: body)
-            lineIndex += 1
-        }
-        pending.removeSubrange(pending.startIndex..<lineStartIndex)
-        newlineSearchOffset = pending.count
-        guard pending.count <= limits.maximumLineBytes else {
-            throw PiCompatibleReaderError.lineTooLong(url)
+        try scanner.append(chunk) { data, index in
+            try consumeJSONLLine(data, at: url, lineIndex: index, body)
         }
     }
-
-    if !pending.isEmpty {
-        try consumeCachedLine(
-            pending,
-            at: url,
-            lineIndex: lineIndex,
-            limits: limits,
-            body: body)
-        lineIndex += 1
+    try scanner.finish { data, index in
+        try consumeJSONLLine(data, at: url, lineIndex: index, body)
     }
     return PiCompatibleLineReadResult(
         bytesRead: endOffset - startOffset,
-        nextLineIndex: lineIndex,
+        nextLineIndex: scanner.nextLineIndex,
         endedWithNewline: endOffset == 0 || lastByte == 0x0A)
-}
-
-/// Validates a cached-read line and scopes temporary Foundation objects to its parsing callback.
-private func consumeCachedLine(
-    _ rawData: Data,
-    at url: URL,
-    lineIndex: Int,
-    limits: PiCompatibleReadLimits,
-    body: (String, Int) throws -> Void) throws {
-    var data = rawData
-    if data.last == 0x0D {
-        data.removeLast()
-    }
-    guard data.count <= limits.maximumLineBytes else {
-        throw PiCompatibleReaderError.lineTooLong(url)
-    }
-    guard !data.isEmpty,
-          let line = String(data: data, encoding: .utf8) else {
-        if data.isEmpty { return }
-        throw PiCompatibleReaderError.invalidUTF8(url, line: lineIndex)
-    }
-    let trimmed = line.trimmingCharacters(in: .whitespaces)
-    if !trimmed.isEmpty {
-        #if canImport(ObjectiveC)
-            try autoreleasepool { try body(trimmed, lineIndex) }
-        #else
-            try body(trimmed, lineIndex)
-        #endif
-    }
 }
 
 private func signature(for url: URL) -> PiCompatibleUsageFileCache.Signature? {
