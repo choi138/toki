@@ -169,16 +169,17 @@ final class ReaderReviewFollowUpTests: XCTestCase {
         let settings = root.appendingPathComponent("session.settings.json")
         let transcript = root.appendingPathComponent("session.jsonl")
         try Data("{}".utf8).write(to: settings)
-        try Data(String(repeating: "x", count: 65).utf8).write(to: transcript)
+        let event = #"{"type":"message","timestamp":"2026-08-20T12:00:00Z","#
+            + #""message":{"role":"assistant","usage":{"inputTokens":7}}}"#
+        let oversized = event.replacingOccurrences(of: ":7", with: ":99")
+        try Data([oversized, event].joined(separator: "\n").utf8).write(to: transcript)
         let range = (date("2026-08-20T00:00:00Z"), date("2026-08-21T00:00:00Z"))
 
         let usage = try await FactoryDroidReader(
             sessionsURLOverride: root,
-            readLimits: limits(lineBytes: 64)).readUsage(from: range.0, to: range.1)
-        XCTAssertEqual(usage.totalTokens, 0)
+            readLimits: limits(lineBytes: event.utf8.count)).readUsage(from: range.0, to: range.1)
+        XCTAssertEqual(usage.totalTokens, 7)
 
-        let event = #"{"type":"message","timestamp":"2026-08-20T12:00:00Z","#
-            + #""message":{"role":"assistant"}}"#
         try Data([event, event].joined(separator: "\n").utf8).write(to: transcript)
         await XCTAssertThrowsReaderError(.tooManyEvents(2)) {
             _ = try await FactoryDroidReader(

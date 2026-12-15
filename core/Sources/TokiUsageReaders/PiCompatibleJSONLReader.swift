@@ -154,8 +154,11 @@ struct UsageLineScanner {
         var start = chunk.startIndex
         while start < chunk.endIndex {
             let end = chunk[start...].firstIndex(of: 0x0A) ?? chunk.endIndex
-            if !discarding {
-                if end - start > maximumBytes - pending.count {
+            if !discarding, start < end {
+                // A final CR may be followed by LF in the next chunk. Further content
+                // counts that CR against the limit via pending.count.
+                let contentBytes = end - start - (chunk[end - 1] == 0x0D ? 1 : 0)
+                if contentBytes > maximumBytes - pending.count {
                     pending.removeAll(keepingCapacity: true)
                     discarding = true
                 } else {

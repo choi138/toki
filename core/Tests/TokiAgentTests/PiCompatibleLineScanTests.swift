@@ -65,6 +65,19 @@ final class PiCompatibleLineScanTests: XCTestCase {
         XCTAssertEqual(try collect().map(\.text), [exact, "next"])
     }
 
+    func test_exactLimitAllowsSplitCRLFButCountsInteriorCR() throws {
+        var scanner = UsageLineScanner(maximumBytes: 3)
+        var lines: [Line] = []
+        for chunk in ["abc\r", "\ndef\r\nghi\r", "x\r\n1234\r\nend\n"] {
+            try scanner.append(Data(chunk.utf8)) { data, index in
+                try consumeJSONLLine(data, at: url, lineIndex: index) {
+                    lines.append(Line(text: $0, index: $1))
+                }
+            }
+        }
+        XCTAssertEqual(lines, [Line(text: "abc", index: 0), Line(text: "def", index: 1), Line(text: "end", index: 4)])
+    }
+
     private struct Line: Equatable {
         let text: String
         let index: Int
